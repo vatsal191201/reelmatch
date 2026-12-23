@@ -231,7 +231,9 @@ class Writer:
             cmd += ["-i", str(wav), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k"]
         else:
             cmd += ["-an"]
-        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+        # Tag the frames as well as the stream: newer ffmpeg only believes the frames.
+        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+                       "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
                 "-c:v", "libx264", "-preset", "veryfast" if draft else "medium", "-crf", str(crf or (23 if draft else 18)),
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 "-movflags", "+faststart", str(self.path)]

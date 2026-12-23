@@ -53,6 +53,8 @@ def test_output_matches_reference(example):
     assert (info["width"], info["height"], info["fps"]) == (1080, 1920, "30")
     streams = media.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", video]).decode().split()
     assert streams == ["video"]  # no music track, no audio at all
+    tags = media.run(["ffprobe", "-v", "error", "-show_entries", "stream=color_space,color_transfer,color_primaries", "-of", "csv=p=0", video])
+    assert tags.decode().strip().split(",") == ["bt709"] * 3  # or phones and apps may shift the colours
     score, found = ffmpeg_cuts(video)
     assert len(score) == 240
     # The dissolve has no single jump for ffmpeg to see, and a flash or whip smears it, so those are left to check.py below.

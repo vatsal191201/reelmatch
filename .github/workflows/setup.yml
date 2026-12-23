@@ -1,5 +1,6 @@
-# Runs the real installers on clean Macs and Windows machines. Manual, because those minutes cost more.
-name: setup on mac and windows
+# The real installers and the full test suite on clean Mac and Windows machines.
+# Started by hand, because those minutes cost more.
+name: mac and windows
 on:
   workflow_dispatch:
 permissions:
@@ -14,12 +15,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - if: runner.os == 'macOS'
+      - name: Set up twice (macOS)
+        if: runner.os == 'macOS'
         run: ./setup.sh && ./setup.sh
-      - if: runner.os == 'Windows'
+      - name: Set up twice (Windows)
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
           powershell -ExecutionPolicy Bypass -File setup.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -ExecutionPolicy Bypass -File setup.ps1
+          exit $LASTEXITCODE
+      - name: Tests (macOS)
+        if: runner.os == 'macOS'
+        run: uv run --frozen pytest
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+          uv run --frozen pytest
           exit $LASTEXITCODE

@@ -186,7 +186,8 @@ def make_clip(path, scene, seconds, size, fps, zoom=(1, 1), pan=(0, 0), shake=0.
         media.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", raw, "-c", "copy", path])
     elif hdr:  # tag as HLG BT.2020 10-bit; the levels are approximate, the plumbing is what matters
         media.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error",
-                   "-vf", "scale=out_color_matrix=bt2020,format=yuv420p10le", "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+                   "-vf", "scale=out_color_matrix=bt2020,format=yuv420p10le,"
+                   "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67", "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
                    "-color_trc", "arib-std-b67", "-an", path])
     if raw != path:
         raw.unlink()
