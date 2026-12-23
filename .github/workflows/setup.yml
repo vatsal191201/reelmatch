@@ -1,0 +1,25 @@
+# Runs the real installers on clean Macs and Windows machines. Manual, because those minutes cost more.
+name: setup on mac and windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'macOS'
+        run: ./setup.sh && ./setup.sh
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File setup.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File setup.ps1
+          exit $LASTEXITCODE
