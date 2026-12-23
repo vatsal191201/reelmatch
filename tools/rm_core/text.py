@@ -10,7 +10,8 @@ from . import media
 from .plan import ROOT
 
 FONTS = {"bold": "Poppins-Bold.ttf", "medium": "Poppins-Medium.ttf", "condensed": "Anton-Regular.ttf",
-         "serif": "DMSerifDisplay-Regular.ttf"}
+         "serif": "DMSerifDisplay-Regular.ttf", "heavy": "LibreFranklin-Black.ttf", "grotesk": "InterTight-Bold.ttf",
+         "script": "PinyonScript-Regular.ttf", "hand": "LaBelleAurore.ttf"}
 
 
 # ---------- reading ----------
@@ -36,7 +37,9 @@ def ocr(frame):
         x0, y0, x1, y1 = box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max()
         txt = txt.strip()
         if score >= 0.7 and sum(c.isalnum() for c in txt) >= 2 and (y1 - y0) > 0.012 * frame.shape[0]:
-            out.append({"text": txt, "score": float(score), "box": tuple(float(v) for v in (x0, y0, x1, y1))})
+            lean = abs(float(box[1][1] - box[0][1]))
+            tilt = float(np.degrees(np.arctan2(lean, box[1][0] - box[0][0])))
+            out.append({"text": txt, "score": float(score), "box": tuple(float(v) for v in (x0, y0, x1, y1)), "tilt": tilt, "lean": lean})
     return out
 
 
@@ -59,10 +62,13 @@ class Frames:
         return self.get(i)
 
 
-def find_texts(info, cuts, per_second=3, max_samples=150):
-    """Text events on a proxy, with first/last frame, style and position."""
+def find_texts(info, cuts, per_second=3, max_samples=150, frames=None, signs=None):
+    """Text events on a proxy, with first/last frame, style and position.
+
+    Writing that belongs to the scene (shop signs, labels) is left out; pass a list as `signs` to collect it.
+    """
     fps = float(media.Fraction(info["fps"]))
-    frames = Frames(info)
+    frames = frames or Frames(info)
     n = len(frames)
     step = max(1, round(fps / per_second), int(np.ceil(n / max_samples)))
     # Regular samples, plus one in the middle of any shot they would miss.
@@ -86,7 +92,37 @@ def find_texts(info, cuts, per_second=3, max_samples=150):
         done += [e for e in live if k - e["ks"][-1] > 2]
         live = [e for e in live if k - e["ks"][-1] <= 2]
     events = [x for x in (_time_event(e, marks, frames) for e in done + live) if x]
-    return _group_lines(_rejoin(events, info, fps), info)
+    events = _rejoin(events, info, fps)
+    real = [e for e in events if not is_sign(e, [0, *cuts, n], info["width"], fps, _siblings(e, events, [0, *cuts, n], info["height"]))]
+    if signs is not None:
+        signs += [e for e in events if not any(e is r for r in real)]
+    return _group_lines(real, info)
+
+
+def is_sign(e, edges, width, fps=30, siblings=0):
+    """Writing that is part of the filmed scene rather than laid over it.
+
+    Added captions are one flat colour, level, and keep still. Signs are lit unevenly, seen at an angle or slide with the camera,
+    and they come and go exactly with their shot.
+    """
+    if e["slip"] > .015 * width or e["tilt"] > 3 and e["lean"] > 4.5:
+        return True
+    a = max(c for c in edges[:-1] if c <= e["start"] + 1)
+    b = min(c for c in edges[1:] if c > a)
+    if e["start"] - a > 1 or b - e["end"] > 1 or e["end"] > b + 1:
+        # Two or three stray characters are a misread lamp post or window frame.
+        return sum(c.isalnum() for c in e["text"]) < 3 and not siblings
+    return not siblings and (e["grain"] > 4.5 or b - a < .6 * fps)
+
+
+def _siblings(e, events, edges, H):
+    """Captions of the same height on the same line in other shots: a style, not a coincidence."""
+    shot = lambda x: sum(c <= x["start"] + 1 for c in edges)
+    mid, tall = (lambda x: (x["ink"][1] + x["ink"][3]) / 2), (lambda x: x["ink"][3] - x["ink"][1])
+    shade = lambda x: np.array([int(x["color"][i:i + 2], 16) for i in (1, 3, 5)])
+    if sum(c.isalnum() for c in e["text"]) < 3 and len(e["text"].split()) < 2 and e["grain"] > 2.5:
+        return 0
+    return sum(o is not e and shot(o) != shot(e) and np.abs(shade(o) - shade(e)).max() < 40 and abs(mid(o) - mid(e)) < .03 * H and .6 < tall(o) / max(1, tall(e)) < 1.7 for o in events)
 
 
 def _rejoin(events, info, fps):
@@ -201,7 +237,18 @@ def _time_event(e, marks, frames):
     plate = flat and np.linalg.norm(np.median(rim, 0) - back) > 14
     return {"text": best["text"], "start": start, "end": end, "ink": (x0 + cols[0], y0 + rows[0], x0 + cols[-1] + 1, y0 + rows[-1] + 1),
             "color": _hex(colour), "box": _hex(back) if plate else None, "score": best["score"],
-            "seen": len(ks), "weight": float(mask[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].mean()), "drift": float(np.ptp([r["box"][1] for r in e["reads"]]) / H)}
+            "seen": len(ks), "grain": float(np.median(np.linalg.norm(lab[core] - np.median(lab[core], 0), axis=1))),
+            "tilt": float(np.median([r["tilt"] for r in e["reads"]])), "lean": float(np.median([r["lean"] for r in e["reads"]])), "slip": _slip(e["reads"]), "weight": float(mask[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].mean()), "drift": float(np.ptp([r["box"][1] for r in e["reads"]]) / H)}
+
+
+def _slip(reads):
+    """How far a text slid between its first and last readings, in pixels. Both ends must move: one end alone is something in front of it."""
+    same = [r["box"] for r in reads if r["text"] == reads[len(reads) // 2]["text"]]
+    if len(same) < 3:
+        return 0.0
+    d = np.subtract(same[-1], same[0])
+    both = lambda p, q: min(abs(p), abs(q)) if p * q > 0 else 0.0
+    return float(np.hypot(both(d[0], d[2]), both(d[1], d[3])))
 
 
 def _hex(lab):

@@ -43,6 +43,27 @@ def beats(path, duration):
             "confidence": round(contrast * steady, 3)}
 
 
+def settle_phase(beat, cuts, duration):
+    """Use the cuts to decide where in the bar the beat falls.
+
+    A loud off-beat hat can pull the tracker half a beat late with full confidence. Editors cut on the beat, so when most cuts
+    share one phase of the measured tempo and the tracker's grid misses them, the cuts are right.
+    """
+    if not beat["beats"] or len(cuts) < 4:
+        return beat
+    p, cuts = 60 / beat["tempo_bpm"], np.asarray(cuts, float)
+    near = lambda phase: np.abs((cuts - phase + p / 2) % p - p / 2)
+    hits = lambda phase: float(np.mean(near(phase) < .035))
+    now = beat["beats"][len(beat["beats"]) // 2] % p
+    best = max(np.linspace(0, p, 240, endpoint=False), key=lambda f: (hits(f), -near(f).mean()))
+    if hits(best) < .6 or hits(now) > hits(best) - .3:
+        return beat
+    on = cuts[near(best) < .035]
+    best += float(np.median((on - best + p / 2) % p - p / 2))
+    grid = np.arange(best % p, duration, p)
+    return {**beat, "beats": [round(float(t), 4) for t in grid], "phase_from_cuts": True, "moved_by": round(float((best - now + p / 2) % p - p / 2), 3)}
+
+
 def track(env, period, tightness=100):
     """Dynamic-programming beat tracker (Ellis 2007), the method librosa.beat uses.
 
