@@ -45,4 +45,6 @@ def misfit(vectors, topic, fitting=None):
     """0 for pictures as typical of the topic as the rest, up to 1 for pictures that clearly belong to another story."""
     like = likeness(vectors, topic)
     usual = np.median(np.sort(like)[len(like) // 2:]) if fitting is None else fitting
-    return np.clip((usual - .02 - like) / .035, 0, 1)
+    out = np.clip((usual - .02 - like) / .035, 0, 1)
+    food = share(np.stack([likeness(vectors, t) for t in TOPICS], 1)).argmax(1) == TOPICS.index("food and drink")
+    return np.where(food, .5 * out, out)  # a meal is part of most stories

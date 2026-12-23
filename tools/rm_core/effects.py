@@ -212,6 +212,22 @@ def merge_parts(fills):
              "masks": [f["mask"] for f in v], "mask": np.any([f["mask"] for f in v], 0)} for k, v in sorted(groups.items())]
 
 
+def deliberate(groups, edges, frames):
+    """Keep flashes somebody made; drop lights that flicker by themselves.
+
+    An editor's flashes come one after another. Screens, headlights and glitter come and go on top of each other, and they are
+    pure clipped white, a level no shaded part of a picture reaches by chance.
+    """
+    out = []
+    for a, b in zip(edges, edges[1:]):
+        mine = [g for g in groups if a <= g["start"] < b]
+        crossing = [g for g in mine if any(o is not g and min(g["end"], o["end"]) > max(g["start"], o["start"]) for o in mine)]
+        if len(crossing) > max(1, .3 * len(mine)):
+            continue
+        out += [g for g in mine if not (g["colour"].min() > 246 and g["mask"].mean() < .004)]
+    return out
+
+
 def not_a_cut(frames, c):
     """True when frame c differs from the one before only because something was filled or emptied."""
     a, b = frames[c - 1], frames[c]
@@ -324,6 +340,8 @@ def find_leaks(thumbs, edges, fps):
         warm = np.clip(extra[..., 2] - .5 * extra[..., 0], 0, None) * (extra[..., 2] >= extra[..., 1] * .95)
         soft = np.stack([cv2.GaussianBlur(x, (0, 0), 3) for x in warm])
         level = (soft > 22).mean((1, 2))
+        # A leak lies over a cut or fades within its shot. A glow that is cut off belongs to the scene.
+        across = lambda t: 0 < t < n and all(np.clip(thumbs[u][..., 2] - thumbs[u][..., 0], 0, None).mean() > 45 for u in (t - 1, t))
         k = 0
         while k < len(level):
             if level[k] < .1:
@@ -337,7 +355,10 @@ def find_leaks(thumbs, edges, fps):
             # Soft all over, brightest at the rim of the frame, no hard edges, and brief.
             rough = np.abs(np.diff(warm[m], axis=1)).mean() / max(warm[m].mean(), 1)
             rim = np.r_[glow[:, :3].ravel(), glow[:, -3:].ravel(), glow[:3].ravel(), glow[-3:].ravel()].max()
-            if 4 <= d <= 1.6 * fps and level[m] > .18 and rough < .12 and rim > .8 * glow.max():
+            whole = (k > 0 or across(a)) and (e < len(level) or across(b))
+            fine = lambda x: x - cv2.GaussianBlur(x, (0, 0), 2)
+            under = np.corrcoef(fine(T[m].mean(2)).ravel(), fine(base.mean(2)).ravel())[0, 1]  # the scene still shows through
+            if whole and under > .4 and 4 <= d <= 1.6 * fps and level[m] > .18 and rough < .12 and rim > .8 * glow.max():
                 x = float((glow.sum(0) * (np.arange(w) + .5)).sum() / glow.sum() / w)
                 y = float((glow.sum(1) * (np.arange(h) + .5)).sum() / glow.sum() / h)
                 peak = extra[m][glow > .8 * glow.max()].mean(0)
@@ -355,7 +376,7 @@ def find_effects(frames, thumbs, edges, fps, title=None, masks_dir=None, caption
     grids = find_grids(frames, edges, fps)
     in_grid = lambda t: any(g["start_frame"] <= t < g["end_frame"] for g in grids)
     kinds = {}
-    for g in merge_parts([f for f in find_fills(frames, edges, fps) if not in_grid(f["start"])]):
+    for g in deliberate(merge_parts([f for f in find_fills(frames, edges, fps) if not in_grid(f["start"])]), edges, frames):
         s, e = g["start"], g["end"]
         shot = next(i for i, x in enumerate(edges[1:]) if s < x)
         x, y, w, h = _box(g["mask"])

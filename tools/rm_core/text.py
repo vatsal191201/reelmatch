@@ -94,6 +94,7 @@ def find_texts(info, cuts, per_second=3, max_samples=150, frames=None, signs=Non
     events = [x for x in (_time_event(e, marks, frames) for e in done + live) if x]
     events = _rejoin(events, info, fps)
     real = [e for e in events if not is_sign(e, [0, *cuts, n], info["width"], fps, _siblings(e, events, [0, *cuts, n], info["height"]))]
+    real = [e for e in real if not _odd_one(e, real, [0, *cuts, n], info["height"])]
     if signs is not None:
         signs += [e for e in events if not any(e is r for r in real)]
     return _group_lines(real, info)
@@ -113,6 +114,14 @@ def is_sign(e, edges, width, fps=30, siblings=0):
         # Two or three stray characters are a misread lamp post or window frame.
         return sum(c.isalnum() for c in e["text"]) < 3 and not siblings
     return not siblings and (e["grain"] > 4.5 or b - a < .6 * fps)
+
+
+def _odd_one(e, real, edges, H):
+    """Writing that lasts exactly one shot and matches the colour of no other caption in a video that has a caption style."""
+    exact = lambda x: any(abs(x["start"] - a) <= 1 for a in edges[:-1]) and any(abs(x["end"] - b) <= 1 for b in edges[1:])
+    shade = lambda x: np.array([int(x["color"][i:i + 2], 16) for i in (1, 3, 5)])
+    style = [o for o in real if o is not e and not (exact(o) and sum(o["start"] + 1 < c < o["end"] - 1 for c in edges) == 0)]
+    return exact(e) and bool(style) and not _siblings(e, [e, *style], edges, H) and all(np.abs(shade(o) - shade(e)).max() > 60 for o in style)
 
 
 def _siblings(e, events, edges, H):

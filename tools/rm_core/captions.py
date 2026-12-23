@@ -97,6 +97,8 @@ def find_title(frames, texts, shots, sig):
              "size": t["size"], "font": face, "font_match": round(fit, 3), "color": t["color"],
              "behind": bool(fixed > .08 or passing > .03), "hidden_always": round(float(fixed), 3), "hidden_passing": round(passing, 3)}
     title.update(_entrance(frames, t, shots, colour, ink, (x0, y0, x1, y1)))
+    if not title["behind"] and title["entrance"] not in ("drop", "rise"):
+        return None, []  # large, but simply laid on top: an ordinary caption
     title["anchor"] = _anchor(sig, t, seen)
     used = [t["id"]]
     small = [s for s in texts if s is not t and s["h"] < .5 * t["h"] and s["start_frame"] < b and s["end_frame"] > a and abs(s["x"] - t["x"]) < t["w"] / 2
