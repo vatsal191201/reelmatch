@@ -114,6 +114,8 @@ def refresh_times(plan):
         s["duration"] = round((s["end_frame"] - s["start_frame"]) / fps, 4)
     for t in plan["texts"]:
         t["start"], t["end"] = round(t["start_frame"] / fps, 4), round(t["end_frame"] / fps, 4)
+    for e in plan.get("effects", []):
+        e["start"], e["end"] = round(e["start_frame"] / fps, 4), round(e["end_frame"] / fps, 4)
     plan["duration"] = round(total_frames(plan) / fps, 4)
     return plan
 
@@ -141,6 +143,9 @@ def validate(plan):
     for t in plan["texts"]:
         if not 0 <= t["start_frame"] < t["end_frame"] <= at:
             bad(f"text {t['id']} runs outside the video")
+    for e in plan.get("effects", []):
+        if not 0 <= e["start_frame"] < e["end_frame"] <= at:
+            bad(f"effect {e.get('id', e['type'])} runs outside the video")
     ids = [t["id"] for t in plan["texts"]]
     if len(set(ids)) != len(ids):
         bad("two texts share an id")

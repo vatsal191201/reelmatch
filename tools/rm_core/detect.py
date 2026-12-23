@@ -58,11 +58,18 @@ def hard_cuts(proxy_path, sig):
     return sorted(found.items())
 
 
-def cluster(found, gap):
-    """Merge detections closer than `gap` frames, keeping the strongest of each group."""
+def cluster(found, gap, step=None):
+    """Merge detections closer than `gap` frames, keeping the strongest of each group.
+
+    `step` is each frame's change from the one before. Two jumps with a calm picture between them are two real cuts,
+    however close: fast montages use shots of three frames.
+    """
     groups = []
+
+    def calm(a, b):
+        return step is not None and b - a >= 2 and step[a + 1:b].max() < .4 * min(step[a], step[b])
     for n, score in sorted(found):
-        if groups and n - groups[-1][-1][0] <= gap:
+        if groups and n - groups[-1][-1][0] <= gap and not calm(groups[-1][-1][0], n):
             groups[-1].append((n, score))
         else:
             groups.append([(n, score)])
@@ -177,14 +184,17 @@ def similarity(a, b, mask=None):
     return float(np.hypot(M[0, 0], M[1, 0])), float(d[0] / w), float(d[1] / w), float(move / w)
 
 
-def classify(sig, group):
-    """Turn a cluster of raw detections into one cut with a transition type."""
+def classify(sig, group, before=0, after=None):
+    """Turn a cluster of raw detections into one cut with a transition type. `before` and `after` are the neighbouring cuts."""
     grad, fps, n = sig["grad"], sig["fps"], sig["frames"]
     cut = max(group, key=lambda g: g[1])[0]
     first, last = group[0][0], group[-1][0]
     r = max(2, round(fps * 0.1))
-    inside_a = slice(max(0, first - 5 * r), max(1, first - r))
-    inside_b = slice(min(n - 1, last + r), min(n, last + 5 * r))
+    after = n if after is None else after
+    inside_a = slice(max(before, first - 5 * r), max(1, first - r))
+    inside_b = slice(min(n - 1, last + r), min(after, last + 5 * r))
+    if min(inside_a.stop - inside_a.start, inside_b.stop - inside_b.start) < 3:
+        return {"frame": int(cut), "frames": 0, "type": "cut"}  # too short a shot to carry a transition
     sharp = grad.sum(1)
     near = slice(max(0, cut - 2), min(n, cut + 2))
     a_soft = sharp[max(0, cut - 2):cut].mean() / max(np.median(sharp[inside_a]), 1e-3)
@@ -214,20 +224,33 @@ def classify(sig, group):
     return {"frame": int(cut), "frames": 0, "type": "cut"}
 
 
-def find_transitions(proxy_path, sig):
-    """Every change of picture, in order, as {frame, frames, type}."""
+def negatives(sig):
+    """Moments when the picture is shown with its colours inverted: [(start, end)]."""
+    T = sig["thumbs"].mean(3).reshape(sig["frames"], -1)
+    T = T - T.mean(1, keepdims=True)
+    T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-6)
+    flips = [k for k in range(1, len(T)) if (T[k] * T[k - 1]).sum() < -.8]
+    return [(a, b) for a, b in zip(flips[::2], flips[1::2]) if b - a <= sig["fps"] / 2]
+
+
+def find_transitions(proxy_path, sig, fake=None):
+    """Every change of picture, in order, as {frame, frames, type}. `fake(frame)` can veto a jump that is only an effect."""
     fps, n = sig["fps"], sig["frames"]
     gap = max(3, round(fps * 0.1))
-    dips = black_dips(sig) + flashes(sig)
-    raw = [c for c in hard_cuts(proxy_path, sig) if 0 < c[0] < n
-           and all(not d["span"][0] - 2 <= c[0] <= d["span"][1] + 1 for d in dips)]
-    cuts = [classify(sig, g) for g in cluster(raw, gap)]
+    flips = {k for pair in negatives(sig) for k in pair}
+    dips = black_dips(sig) + [f for f in flashes(sig) if not any(abs(f["frame"] - k) <= 3 for k in flips)]
+    raw = [c for c in hard_cuts(proxy_path, sig) if 0 < c[0] < n and c[0] not in flips
+           and all(not d["span"][0] - 2 <= c[0] <= d["span"][1] + 1 for d in dips) and not (fake and fake(c[0]))]
+    step = np.concatenate([[0], np.abs(np.diff(sig["thumbs"], axis=0)).mean((1, 2, 3))])
+    groups = cluster(raw, gap, step)
+    marks = [0] + [max(g, key=lambda x: x[1])[0] for g in groups] + [n]
+    cuts = [classify(sig, g, marks[i], marks[i + 2]) for i, g in enumerate(groups)]
     soft = [d for d in gradual(sig, [c["frame"] for c in cuts])
             if all(abs(d["frame"] - x["frame"]) > (d["frames"] + x["frames"]) / 2 + 2 for x in dips)]
     out = []
     for c in sorted(cuts + soft + dips, key=lambda c: c["frame"]):
         c.pop("span", None)
-        if 1 < c["frame"] < n - 1 and (not out or c["frame"] - out[-1]["frame"] > 2):
+        if 1 < c["frame"] < n - 1 and (not out or c["frame"] - out[-1]["frame"] >= 2):
             out.append(c)
     return out
 

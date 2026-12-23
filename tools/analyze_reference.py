@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from rm_core import audio, cli, color, detect, media, text
+from rm_core import audio, captions, cli, color, detect, effects, media, text, vision
 from rm_core.plan import Project, load_plan, refresh_times, renumber, write_json
 
 
@@ -34,25 +34,72 @@ def make_shots(sig, marks, texts):
     return shots
 
 
-def analyse(proxy, sound=None, duration=None, want_text=True):
+def framing(frame):
+    """How the shot is framed, which our own shot should copy: is there a person, how large, where."""
+    who = [d for d in vision.detect(frame, .45) if d["kind"] == "person"]
+    h, w = frame.shape[:2]
+    if not who:
+        return {"person": False, "people": 0, "size": 0.0, "x": .5}
+    x0, y0, x1, y1 = max((d["box"] for d in who), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    return {"person": True, "people": len(who), "size": round((y1 - y0) / h * min(1, (x1 - x0) / w * 3), 3), "x": round((x0 + x1) / 2 / w, 3)}
+
+
+def shape(info):
+    """Output size: the reference's own shape, with a short side of 1080."""
+    k = 1080 / min(info["width"], info["height"])
+    w, h = media.even(info["width"] * k), media.even(info["height"] * k)
+    if abs(w / h - 9 / 16) < .012:
+        return 1080, 1920
+    if max(w, h) > 2160:
+        k = 2160 / max(w, h)
+        w, h = media.even(w * k), media.even(h * k)
+    return w, h
+
+
+def analyse(proxy, sound=None, duration=None, want_text=True, masks_dir=None, want_effects=True):
     """Pattern of a constant-fps proxy. `sound` is the file to read the beat from."""
     info = media.probe(proxy)
     pool = ThreadPoolExecutor(1)  # beat tracking spends seconds warming up; let it overlap the rest
     listening = pool.submit(audio.beats, sound, duration or info["duration"]) if sound else None
     sig = detect.scan(info)
     n, fps = sig["frames"], sig["fps"]
-    marks = detect.find_transitions(proxy, sig)
-    texts = text.find_texts(info, [m["frame"] for m in marks]) if want_text else []
+    frames = text.Frames(info)
+    marks = detect.find_transitions(proxy, sig, lambda c: effects.not_a_cut(frames, c))
+    signs, found, title = [], [], None
+    texts = text.find_texts(info, [m["frame"] for m in marks], frames=frames, signs=signs) if want_text else []
+    if want_text:
+        title, used = captions.find_title(frames, texts, make_shots(sig, marks, texts), sig)
+        texts = [t for t in texts if t["id"] not in used]
+        if captions.looks_wordy(texts, n, fps) and (wordy := captions.find_words(frames, info, [m["frame"] for m in marks], fps)):
+            inside = lambda t: any(w["start_frame"] < t["end_frame"] and w["end_frame"] > t["start_frame"] and abs(w["y"] - t["y"]) < .05 for w in wordy["words"])
+            texts = [t for t in texts if not inside(t)]
+            found.append(wordy)
+        for i, t in enumerate(texts, 1):
+            t["id"] = f"t{i}"
+    if want_effects:
+        over = texts + (found[0]["words"] if found else [])
+        found += effects.find_effects(frames, sig["thumbs"], [0, *(m["frame"] for m in marks), n], fps, title, masks_dir, over)
+        found += [{"type": "negative", "id": f"neg{i}", "start_frame": int(a), "end_frame": int(b)} for i, (a, b) in enumerate(detect.negatives(sig), 1)]
+        # The tiles of a grid arriving are not cuts.
+        marks = [m for m in marks if not any(g["type"] == "grid" and g["start_frame"] < m["frame"] < g["end_frame"] for g in found)]
+    if title:
+        found.insert(0, title)
     beat = listening.result() if listening else {"tempo_bpm": None, "beats": [], "confidence": 0.0}
+    beat = audio.settle_phase(beat, [m["frame"] / fps for m in marks], duration or info["duration"])
     shots = make_shots(sig, marks, texts)
+    if want_effects:
+        for s in shots:
+            s["framing"] = framing(frames[(s["start_frame"] + s["end_frame"]) // 2])
     on_beat = [min(abs(m["frame"] / fps - t) for t in beat["beats"]) <= 1.5 / fps for m in marks] if beat["beats"] else []
     beat["cuts_on_beat"] = round(float(np.mean(on_beat)), 3) if on_beat else None
     take = np.linspace(0, n - 1, min(60, n)).astype(int)
-    plan = {"schema": 1, "kind": "pattern",
+    width, height = shape(info)
+    plan = {"schema": 2, "kind": "pattern",
             "reference": {"frames": n, "fps": info["fps"], "duration": round(n / fps, 4)},
-            "output": {"width": 1080, "height": 1920, "fps": info["fps"], "audio": "none"},
+            "output": {"width": width, "height": height, "fps": info["fps"], "audio": "none"},
             "beat": beat, "look": color.look([sig["thumbs"][k].astype(np.uint8) for k in take]),
-            "shots": shots, "texts": texts}
+            "shots": shots, "texts": texts, "effects": sorted(found, key=lambda e: e["start_frame"]),
+            "scene_writing": [{"text": e["text"], "start_frame": e["start"], "end_frame": e["end"]} for e in signs]}
     return refresh_times(renumber(plan)), sig
 
 
@@ -107,6 +154,14 @@ def correct(project, add, remove):
     return refresh_times(plan)
 
 
+def effect_line(e):
+    """One effect in a few words, for Claude to check against the pictures."""
+    extra = {"object_flash": lambda: e["object"] + (" (again)" if e.get("repeats") else ""), "letter_flash": lambda: f"letter {e['letter']}",
+             "silhouette": lambda: "outline of the next shot's person", "grid": lambda: f"{e['rows']}x{e['cols']}, {len(e['tiles'])} tiles",
+             "word_captions": lambda: f"{len(e['words'])} words, {e['script_words']} in script"}.get(e["type"], lambda: "")()
+    return f"{e['id']}: {e['type']} {e['start']:.2f}-{e['end']:.2f}s (frames {e['start_frame']}-{e['end_frame'] - 1}) {extra}".strip()
+
+
 def report(project, plan, files):
     return {"project": project.name, "pattern": str(project.pattern), "duration": plan["duration"], "fps": plan["output"]["fps"],
             "shots": [{"id": s["id"], "start": s["start"], "end": s["end"], "transition_in": s["transition_in"]["type"],
@@ -114,6 +169,9 @@ def report(project, plan, files):
             "tempo_bpm": plan["beat"]["tempo_bpm"], "beat_confidence": plan["beat"]["confidence"],
             "cuts_on_beat": plan["beat"]["cuts_on_beat"],
             "texts": [{k: t[k] for k in ("id", "reference_text", "start", "end", "x", "y", "size", "color", "box")} for t in plan["texts"]],
+            "title": next(({k: e.get(k) for k in ("reference_text", "start", "end", "behind", "entrance", "font", "color", "subline")} for e in plan.get("effects", []) if e["type"] == "title"), None),
+            "effects": [effect_line(e) for e in plan.get("effects", []) if e["type"] != "title"],
+            "scene_writing_ignored": [s["text"] for s in plan.get("scene_writing", [])], "output": plan["output"],
             "look_at": files,
             "next": "Open the look_at images. Correct shots or texts in the pattern if they are wrong, then index the clips."}
 
@@ -142,15 +200,16 @@ def run():
     project = Project(a.project, create=True)
     ref = project.reference
     if ref.exists():
-        for old in ("frames", "proxy.mp4", "edit_plan.json"):
+        for old in ("frames", "masks", "proxy.mp4", "edit_plan.json"):
             p = ref / old
             shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
     (ref / "frames").mkdir(parents=True)
+    (ref / "masks").mkdir()
     cli.log("Making a working copy...")
     proxy = ref / "proxy.mp4"
-    media.make_proxy(info, proxy)
-    cli.log("Finding cuts, beats and text...")
-    plan, _ = analyse(proxy, info["path"] if info["has_audio"] else None, info["duration"], not a.no_ocr)
+    media.make_proxy(info, proxy, media.even(540 * info["width"] / min(info["width"], info["height"])))
+    cli.log("Finding cuts, beats, text and effects...")
+    plan, _ = analyse(proxy, info["path"] if info["has_audio"] else None, info["duration"], not a.no_ocr, ref / "masks")
     plan["reference"].update(name="linked reel" if a.delete_source else info["name"], from_link=a.delete_source,
                              width=info["width"], height=info["height"], variable_fps=info["vfr"])
     write_json(project.pattern, plan)
