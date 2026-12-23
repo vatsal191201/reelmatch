@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import cli, color, media, text
+from . import cli, color, media, stage, text
 from .plan import fps_of, total_frames, write_json
 
 
@@ -61,9 +61,10 @@ class Shot:
         big = max(1.0, *self.zoom)
         cw, ch = media.even(self.W * big), media.even(self.H * big)
         k = max(cw / info["width"], ch / info["height"])
-        fw, fh = min(1.0, cw / (info["width"] * k)), min(1.0, ch / (info["height"] * k))
+        tight = max(1.0, c.get("crop", 1.0))  # closer than needed to fill the frame, so the framing has room to move
+        fw, fh = min(1.0, cw / (info["width"] * k)) / tight, min(1.0, ch / (info["height"] * k)) / tight
         crop = (min(max(c.get("focus_x", .5) - fw / 2, 0), 1 - fw), min(max(c.get("focus_y", .5) - fh / 2, 0), 1 - fh), fw, fh)
-        self.upscale = k
+        self.upscale = k * tight
         lead = pre * speed / float(fps)
         start = c["in"] - lead
         self.hold = 0
@@ -113,6 +114,17 @@ def render(plan, out_path, workdir, draft=False):
             raise cli.ToolError(f"Clip is missing: {s['clip']['path']}", "Was the footage moved? Index the folder again.")
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    if plan.get("effects"):
+        cli.log("  setting the effects on your footage...")
+        warnings += stage.prepare(plan, workdir)
+
+    def opening(i):
+        """The finished first frame of a shot, for effects that announce it."""
+        ahead = Shot(shots[i], plan, 0, 0, workdir)
+        f = np.array(next(ahead.frames))
+        ahead.frames.close()
+        return f
+    show = stage.Stage(plan, opening) if plan.get("effects") else None
     arts = []
     for t in plan["texts"]:
         if t["text"].strip():
@@ -157,6 +169,8 @@ def render(plan, out_path, workdir, draft=False):
                             partner = next_lead[next_h + at]
                     f = transition(f, partner, kinds[j], at, d, shots[j]["transition_in"])
                 f = np.array(f)
+                if show:
+                    f = show.draw(n, f)
                 for t, art in arts:
                     if t["start_frame"] <= n < t["end_frame"]:
                         fade, o = t.get("fade_frames", 0), 1.0

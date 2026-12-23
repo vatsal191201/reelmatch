@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from rm_core import cli, footage, media
+from rm_core import cli, footage, media, vision
 from rm_core.plan import Project, read_json, write_json
 
 
@@ -23,13 +23,14 @@ def index_folder(folder, cache=None):
     def one(p):
         stamp = [p.stat().st_size, int(p.stat().st_mtime)]
         known = old.get(str(p.resolve()))
-        if known and known["stamp"] == stamp:
+        if known and known["stamp"] == stamp and "vectors" in known:
             return known
         try:
             info = media.probe(p)
             if info["duration"] < .4:
                 raise cli.ToolError("shorter than 0.4 seconds")
-            clip = {**info, "stamp": stamp, "tracks": footage.measure(info)}
+            tracks, content = footage.measure(info)
+            clip = {**info, "stamp": stamp, "tracks": tracks, **content}
         except cli.ToolError as e:
             skipped.append({"file": p.name, "why": str(e)})
             return None
@@ -40,7 +41,8 @@ def index_folder(folder, cache=None):
         clips = [c for c in pool.map(one, files) if c]
     if not clips:
         raise cli.ToolError("None of those files could be read", str(skipped))
-    return {"schema": 1, "folder": str(folder.resolve()), "clips": clips}, skipped
+    vision.release()
+    return {"schema": 2, "folder": str(folder.resolve()), "clips": clips}, skipped
 
 
 def sheets(clips, out):

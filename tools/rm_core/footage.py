@@ -1,10 +1,11 @@
 """Measure the user's clips and pick the best moment for each slot of a pattern."""
+import base64
 import threading
 
 import cv2
 import numpy as np
 
-from . import detect, media
+from . import detect, media, subject, vision
 
 _local = threading.local()
 RATE = 6  # measurements per second of footage
@@ -22,16 +23,38 @@ def faces(grey):
     return fw * fh / (w * h), (x + fw / 2) / w, (y + fh / 2) / h
 
 
-def measure(info):
-    """Per-sample tracks for one clip. HDR is converted first so scores are comparable."""
+def who(f):
+    """The most prominent person: height as a share of the picture, centre, and how many people there are."""
+    h, w = f.shape[:2]
+    boxes = [d["box"] for d in vision.detect(f, .45) if d["kind"] == "person"]
+    if not boxes:
+        return {"people": 0, "size": 0.0, "px": .5, "py": .5}
+    x0, y0, x1, y1 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    return {"people": len(boxes), "size": round((y1 - y0) / h, 3), "px": round((x0 + x1) / 2 / w, 3), "py": round((y0 + y1) / 2 / h, 3)}
+
+
+def pack(vectors):
+    return base64.b64encode(np.asarray(vectors, np.float16).tobytes()).decode()
+
+
+def unpack(text):
+    return np.frombuffer(base64.b64decode(text), np.float16).reshape(-1, 512).astype(np.float32)
+
+
+def measure(info, contents=True):
+    """Per-sample tracks for one clip, plus what is in the picture. HDR is converted first so scores are comparable."""
     long = 384
     k = long / max(info["width"], info["height"])
     w, h = media.even(info["width"] * k), media.even(info["height"] * k)
     tr = {key: [] for key in ("sharp", "light", "dx", "dy", "scale", "energy", "face", "fx", "fy", "change", "bright", "warm")}
-    prev = None
+    prev, seen, pictures = None, [], []
     fx = fy = .5
     face = 0.0
-    for i, f in enumerate(media.read_frames(info, w, h, RATE)):
+    every = max(RATE, int(np.ceil(info["duration"] * RATE / 40)))  # look at what is in the picture once a second, 40 times at most
+    for i, f in enumerate(media.read_frames(info, w, h, RATE, rough=True)):
+        if contents and i % every == min(2, int(info["duration"] * RATE) // 2):
+            seen.append({"t": round(i / RATE, 3), **who(f)})
+            pictures.append(cv2.resize(f, (224, 224), interpolation=cv2.INTER_AREA))
         g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
         # Blur first so sensor noise does not read as detail.
         tr["sharp"].append(float(cv2.Laplacian(cv2.GaussianBlur(g, (3, 3), 0), cv2.CV_32F).var()))
@@ -62,7 +85,8 @@ def measure(info):
     t["steady"] = 1 - np.clip((jerk - .002) / .014, 0, 1)
     t["quality"] = (.45 * t["sharp"] + .25 * t["light"] + .3 * t["steady"]) * np.clip(t["sharp"] / .25, .25, 1) \
         * np.clip(t["light"] / .4, .25, 1) * np.clip(t["steady"] / .3, .4, 1) + .06 * np.clip(t["face"] * 20, 0, 1)
-    return {k: [round(float(x), 4) for x in v] for k, v in t.items()}
+    out = {k: [round(float(x), 4) for x in v] for k, v in t.items()}
+    return out, {"seen": seen, "vectors": pack(vision.describe(pictures))} if contents else {}
 
 
 def windows(clip, length, step=1 / RATE):
@@ -127,17 +151,78 @@ def overlap(a0, a1, b0, b1):
     return max(0.0, min(a1, b1) - max(a0, b0))
 
 
-def options(plan, clips, index, avoid=(), most=4, allow_reuse=False):
+def understand(clips, topic=None):
+    """Work out once per run what every clip shows. Returns what the whole set is about, or None for an index without pictures.
+
+    `topic` is the story in a few words ("our beach holiday"); without it, it is the one most clips share.
+    """
+    known = [c for c in clips if c.get("seen")]
+    if not known:
+        return None
+    vectors = {c["path"]: subject.unit(unpack(c["vectors"])) for c in known}
+    middle = subject.unit(np.stack([v.mean(0) for v in vectors.values()]))
+    part = 1.0
+    if topic is None:
+        topic, part = subject.main_topic(middle)
+    strange = subject.misfit(middle, topic) if part >= .35 or len(known) < 3 else np.zeros(len(known))
+    light = {p: subject.light(v) for p, v in vectors.items()}
+    return {"topic": topic, "share": part, "vectors": vectors, "light": light, "strange": dict(zip(vectors, strange.tolist())), "times": {c["path"]: np.array([s["t"] for s in c["seen"]]) for c in known}}
+
+
+def story_light(plan, story):
+    """Which light each shot should have, so the day runs forwards: day, then sunset, then night. None for flickers too short to read."""
+    count = np.zeros(3)
+    for p, l in story["light"].items():
+        clear = l[l >= 0]
+        if story["strange"][p] < .5 and len(clear):
+            count[np.bincount(clear, minlength=3).argmax()] += 1
+    if not count.sum():
+        return [None] * len(plan["shots"])
+    fps = float(media.Fraction(plan["output"]["fps"]))
+    count[count < .12 * count.sum()] = 0  # one lone night clip should not claim the ending
+    edges = np.cumsum(count) / count.sum()
+    slow = [s for s in plan["shots"] if s["end_frame"] - s["start_frame"] >= .25 * fps]
+    end, out = max(s["end_frame"] for s in slow or plan["shots"]), []
+    for s in plan["shots"]:
+        short = s["end_frame"] - s["start_frame"] < .25 * fps
+        out.append(None if short else int(np.searchsorted(edges, min((s["start_frame"] + s["end_frame"]) / 2 / end, .999), side="right")))
+    return out
+
+
+def suits(clip, w, need, shot, story, want_light, wants_person):
+    """What the picture shows against what the slot asks for, per window: (points, index of the nearest look at the clip)."""
+    times = story["times"][clip["path"]]
+    at = np.abs((w["start"] + need / 2)[:, None] - times).argmin(1)
+    first = np.abs(w["start"][:, None] - times).argmin(1)
+    size, first_size = (np.array([s["size"] for s in clip["seen"]])[k] for k in (at, first))
+    points = np.full(len(at), -.7 * story["strange"][clip["path"]])
+    frame = shot.get("framing") or {}
+    if wants_person:  # the shot after a silhouette must open on a clear person
+        points = points + np.where(first_size > .3, .35, np.where(first_size > .15, 0, -1.2))
+    elif frame.get("person") and frame["size"] >= .12:
+        points = points + np.where(size > 0, .22 * np.exp(-np.abs(np.log(np.maximum(size, .02) / frame["size"]))), -.1)
+    elif frame:
+        points = points - .1 * (size > .3)
+    if want_light is not None:
+        light = story["light"][clip["path"]][at]
+        points = points - np.where(light < 0, .05, .45 * (light != want_light))
+    return points, at
+
+
+def options(plan, clips, index, avoid=(), most=4, allow_reuse=False, story=None, want_light=None):
     """Ranked placements for shot `index`, given what the other shots already use."""
     fps = float(media.Fraction(plan["output"]["fps"]))
     shot = plan["shots"][index]
     length = (shot["end_frame"] - shot["start_frame"]) / fps
-    used = {}
+    wants_person = any(e["type"] == "silhouette" and e["end_frame"] == shot["start_frame"] for e in plan.get("effects", []))
+    used, beside = {}, []
     for j, s in enumerate(plan["shots"]):
         c = s.get("clip")
         if c and j != index:
             span = (s["end_frame"] - s["start_frame"]) / fps * c.get("speed", 1.0)
             used.setdefault(c["path"], []).append((j, c["in"], c["in"] + span))
+            if story and abs(j - index) == 1 and c["path"] in story["times"]:
+                beside.append(story["vectors"][c["path"]][np.abs(story["times"][c["path"]] - c["in"] - span / 2).argmin()])
     found = []
     for clip in clips:
         speed, need = 1.0, length
@@ -150,8 +235,14 @@ def options(plan, clips, index, avoid=(), most=4, allow_reuse=False):
         out = plan["output"]
         blow_up = max(out["width"] / clip["width"], out["height"] / clip["height"])  # soft once cropped to vertical
         s = score(w, shot) - .12 * min(2.5, max(0, blow_up - 1.5)) - (.25 if speed < 1 else 0) - (.5 if length * speed > clip["duration"] + 1e-3 else 0)
+        look = None
+        if story and clip["path"] in story["times"]:
+            points, look = suits(clip, w, need, shot, story, want_light, wants_person)
+            s = s + points
+            for v in beside:  # neighbours should not look the same
+                s = s - .25 * np.clip((story["vectors"][clip["path"]][look] @ v - .84) / .1, 0, 1)
         mine = used.get(clip["path"], [])
-        s = s - .25 * len(mine) - (.45 if any(abs(j - index) == 1 for j, _, _ in mine) else 0)
+        s = s - (.25 if length >= .25 else .08) * len(mine) - (.45 if any(abs(j - index) == 1 for j, _, _ in mine) else 0)
         ends = w["start"] + need
         for _, a, b in mine + [(None, x["in"], x["in"] + need) for x in avoid if x["path"] == clip["path"]]:
             clash = np.minimum(ends, b) - np.maximum(w["start"], a) > -.15
@@ -161,9 +252,11 @@ def options(plan, clips, index, avoid=(), most=4, allow_reuse=False):
                 break
             a = float(w["start"][i])
             if all(o["path"] != clip["path"] or overlap(a, a + need, o["in"], o["in"] + need) < .3 * need for o in found if o["path"] == clip["path"]):
+                someone = clip["seen"][look[i]] if look is not None and clip["seen"][look[i]]["people"] else None
+                face = bool(w["face"][i] > .004)
                 found.append({"path": clip["path"], "in": round(a, 4), "speed": round(speed, 4), "score": round(float(s[i]), 3),
-                              "quality": round(float(w["quality"][i]), 3), "zoom_seen": float(w["zoom"][i]),
-                              "face": bool(w["face"][i] > .004), "fx": float(w["fx"][i]), "fy": float(w["fy"][i])})
+                              "quality": round(float(w["quality"][i]), 3), "zoom_seen": float(w["zoom"][i]), "face": face or bool(someone),
+                              "fx": float(w["fx"][i]) if face or not someone else someone["px"], "fy": float(w["fy"][i]) if face or not someone else someone["py"]})
     found.sort(key=lambda o: -o["score"])
     return found[:most]
 
@@ -182,22 +275,52 @@ def place(shot, option):
                     "score": option["score"], "quality": option["quality"]}
 
 
-def fill(plan, clips):
-    """Fill every empty shot. The opening shot chooses first, then the longest."""
+def fill(plan, clips, topic=None, judge=None):
+    """Fill every empty shot. Shots that carry an effect choose first, then the opening shot, then the longest.
+
+    `judge(index, option)` looks closely at a likely option for a shot with an effect and returns extra points.
+    """
     warnings = []
+    story = understand(clips, topic)
+    lights = story_light(plan, story) if story else [None] * len(plan["shots"])
+    busy = {i for i, s in enumerate(plan["shots"]) for e in plan.get("effects", [])
+            if e["type"] in ("title", "object_flash") and s["start_frame"] <= e["start_frame"] < s["end_frame"] or e["type"] == "silhouette" and e["end_frame"] == s["start_frame"]}
     order = sorted((i for i, s in enumerate(plan["shots"]) if not s.get("clip")),
-                   key=lambda i: (i != 0, -(plan["shots"][i]["end_frame"] - plan["shots"][i]["start_frame"])))
+                   key=lambda i: (i not in busy, i != 0, -(plan["shots"][i]["end_frame"] - plan["shots"][i]["start_frame"])))
     for i in order:
-        found = options(plan, clips, i)
+        want = {"story": story, "want_light": lights[i], "most": 5 if judge and i in busy else 4}
+        found = options(plan, clips, i, **want)
         if not found:
-            found = options(plan, clips, i, allow_reuse=True)
+            found = options(plan, clips, i, allow_reuse=True, **want)
             if found:
                 warnings.append(f"Shot {plan['shots'][i]['id']} reuses footage: there is not enough of it for every shot.")
         if not found:
             raise media.ToolError(f"No clip can fill shot {plan['shots'][i]['id']}", "Add more or longer clips.")
-        place(plan["shots"][i], found[0])
-        if found[0]["speed"] < 1:
-            warnings.append(f"Shot {plan['shots'][i]['id']} is slowed to {found[0]['speed']:.0%} because its clip is short.")
-        if found[0]["quality"] < .3:
+        pick = found[0]
+        if judge and i in busy:
+            close = [o for o in found if o["score"] > pick["score"] - .5]
+            pick = max(close, key=lambda o: o["score"] + judge(i, o)) if len(close) > 1 else pick
+        place(plan["shots"][i], pick)
+        if pick["speed"] < 1:
+            warnings.append(f"Shot {plan['shots'][i]['id']} is slowed to {pick['speed']:.0%} because its clip is short.")
+        if pick["quality"] < .3:
             warnings.append(f"Shot {plan['shots'][i]['id']} uses weak footage (dark, blurry or shaky); nothing better was free.")
+        if story and story["strange"].get(pick["path"], 0) > .6:
+            warnings.append(f"Shot {plan['shots'][i]['id']} does not show {story['topic']} like the rest; nothing better was free.")
+    fill_tiles(plan, clips, story)
+    if story:
+        plan["subject"] = story["topic"]
     return warnings
+
+
+def fill_tiles(plan, clips, story):
+    """A different moment for every tile of a grid, from as many different clips as there are."""
+    for grid in (e for e in plan.get("effects", []) if e["type"] == "grid"):
+        shots = [*plan["shots"]]
+        for t in grid["tiles"]:
+            shots.append({"id": 0, "start_frame": t["start_frame"], "end_frame": grid["end_frame"], "motion": {"label": "static", "zoom": 1.0, "energy": .1, "pan_x": 0, "pan_y": 0}})
+            trial = {**plan, "shots": shots, "effects": []}
+            found = options(trial, clips, len(shots) - 1, story=story) or options(trial, clips, len(shots) - 1, story=story, allow_reuse=True)
+            if found:
+                place(shots[-1], found[0])
+                t["clip"] = shots[-1]["clip"]

@@ -124,11 +124,12 @@ def colour_chain(info, width, height, workdir, lut=None, native=None):
     return chain
 
 
-def read_frames(info, width, height, fps, start=0.0, count=None, speed=1.0, crop=None, lut=None, workdir=None):
+def read_frames(info, width, height, fps, start=0.0, count=None, speed=1.0, crop=None, lut=None, workdir=None, rough=False):
     """Yield BGR frames at a constant fps, exactly `count` of them if given.
 
     `crop` = (left, top, width, height) as fractions of the picture; it is taken first and
     then scaled to width x height, so nothing off screen is ever processed.
+    `rough` skips frames no other frame depends on, which is quicker and fine for measuring a few frames a second.
     """
     workdir = str(workdir or lut_dir())
     vf = []
@@ -145,6 +146,10 @@ def read_frames(info, width, height, fps, start=0.0, count=None, speed=1.0, crop
     vf += colour_chain(info, width, height, workdir, lut, native)
     vf += ["setsar=1", "format=bgr24"]
     cmd = [binary("ffmpeg"), "-v", "error", "-nostdin"]
+    if big := info["width"] * info["height"] > 2.5e6:  # every decoding thread holds several full pictures
+        cmd += ["-threads", "4"]
+    if rough and (big or info["fps_measured"] > 40):
+        cmd += ["-skip_frame", "noref"]
     if start > 0:
         cmd += ["-ss", f"{start:.6f}"]
     cmd += ["-i", info["path"], "-map", "0:v:0", "-an", "-sn", "-vf", ",".join(vf)]

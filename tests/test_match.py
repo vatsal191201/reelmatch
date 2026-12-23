@@ -42,7 +42,7 @@ def test_moments_never_span_a_cut_inside_a_clip(tmp_path):
     b = make_clip(tmp_path / "b.mp4", Scene("city", "night", 2), 2, (270, 480), "30")
     media.run(["ffmpeg", "-v", "error", "-i", a, "-i", b, "-filter_complex", "[0][1]concat=n=2", tmp_path / "ab.mp4"])
     info = media.probe(tmp_path / "ab.mp4")
-    clip = {**info, "tracks": footage.measure(info)}
+    clip = {**info, "tracks": footage.measure(info, contents=False)[0]}
     starts = footage.windows(clip, 1.0)["start"]
     assert len(starts) and not [s for s in starts if s < 1.8 and s + 1.0 > 2.2]
 
