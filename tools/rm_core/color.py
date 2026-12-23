@@ -60,7 +60,7 @@ def distance(a, b):
 
 
 def hdr_lut(kind, size=LUT_SIZE):
-    """BT.2020 PQ or HLG signal -> BT.709 SDR. HDR reference white (203 nits) lands near 94% signal."""
+    """BT.2020 PQ or HLG signal -> BT.709 SDR. HDR reference white (203 nits) lands near 88% signal."""
     e = grid(size).astype(np.float64)
     if kind == "pq":
         m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 32, 3424 / 4096, 2413 / 128, 2392 / 128
@@ -72,9 +72,10 @@ def hdr_lut(kind, size=LUT_SIZE):
         y = scene @ [0.2627, 0.6780, 0.0593]
         nits = 1000 * scene * np.maximum(y, 1e-9)[:, None] ** 0.2
     rgb = nits / 203 @ np.array([[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]]).T
-    rgb = np.maximum(rgb, 0)
+    # A little under full exposure with an early shoulder: phone HDR puts skin and pale walls close to white.
+    rgb = np.maximum(.8 * rgb, 0)
     peak = np.maximum(rgb.max(1, keepdims=True), 1e-9)
-    knee, top = 0.65, 1000 / 203
+    knee, top = 0.55, .8 * 1000 / 203
     over = np.maximum(peak - knee, 0)
     span = 1 - knee
     # Smooth shoulder: slope 1 at the knee, reaching 1.0 at 1000 nits.
