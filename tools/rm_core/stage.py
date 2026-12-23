@@ -586,11 +586,12 @@ class Stage:
                 frame = self._grid(n, e)
         flashing = [e for e in self.flashes if e["start_frame"] <= n < e["end_frame"]]
         titled = self.title and self.title["start_frame"] <= n < self.title["end_frame"]
-        if titled or flashing:
+        starting = any(e["seen_at"] == n for e in self.flashes)  # even when the run's own first flash is switched off
+        if titled or flashing or starting:
             clean = frame.copy()
             if titled:
                 self._draw_title(n, frame, clean)
-            if any(e["seen_at"] == n for e in self.flashes):
+            if starting:
                 self._start_run(n, clean)
             for e in flashing:
                 self._flash(n, frame, clean, e)

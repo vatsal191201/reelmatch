@@ -78,15 +78,13 @@ def side_by_side(plan, pattern, proxy, video, out):
 
 def match_cuts(planned, measured, reach):
     """Pair each planned cut with the nearest cut actually seen in the rendered file."""
-    left = list(measured)
-    out = []
-    for c in planned:
-        near = min(left, key=lambda m: abs(m - c), default=None)
-        if near is not None and abs(near - c) <= reach:
-            left.remove(near)
-            out.append((c, near))
-        else:
-            out.append((c, None))
+    left, found = list(measured), {}
+    # Closest pairs first: a cut too faint to see must not take its neighbour's in a fast burst, and so on down the line.
+    for _, c, m in sorted((abs(m - c), c, m) for c in planned for m in measured if abs(m - c) <= reach):
+        if c not in found and m in left:
+            left.remove(m)
+            found[c] = m
+    out = [(c, found.get(c)) for c in planned]
     return out, left
 
 

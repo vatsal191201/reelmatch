@@ -360,3 +360,17 @@ def test_people_are_never_flashed(city, monkeypatch):
     box = ((t["x"] - t["w"] / 2) * 720, (t["y"] - t["h"] / 2) * 540, (t["x"] + t["w"] / 2) * 720, (t["y"] + t["h"] / 2) * 540)
     monkeypatch.setattr(vision, "detect", lambda f, floor=.35: [{"kind": "person", "score": .2, "box": box}] if floor <= .2 else [])
     assert all(np.hypot(o["x"] - t["x"], o["y"] - t["y"]) > .02 for o in stage.find_things(frame, [.02] * 3))
+
+
+def test_leaving_out_the_first_flash_of_a_run_keeps_the_others(city, monkeypatch):
+    """The outlines are taken on the run's first frame, so that frame counts even when nothing flashes on it."""
+    f = cv2.resize(city.im, (W, H))
+    mask = np.zeros((H, W), np.float32)
+    mask[200:400, 300:500] = 1
+    monkeypatch.setattr(vision, "Outliner", lambda frame: None)
+    monkeypatch.setattr(stage, "thing_mask", lambda outline, thing, picture: mask)
+    thing = {"label": "tower", "points": [[.4, .4]], "area": .06}
+    flash = lambda name, a, b, **kw: {"id": name, "type": "object_flash", "start_frame": a, "end_frame": b, "color": "#e5e4e0", "seen_at": 3, "targets": [thing], **kw}
+    st = stage.Stage(plan_for([("x", 12)], [flash("e1", 3, 5, off=True), flash("e2", 5, 8)]), None)
+    lit = [bool((np.abs(st.draw(k, f.copy())[300, 400].astype(int) - FILL) < 3).all()) for k in range(12)]
+    assert lit == [5 <= k < 8 for k in range(12)]

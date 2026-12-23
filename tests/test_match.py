@@ -171,3 +171,8 @@ def test_text_the_fonts_cannot_draw_is_reported():
     from rm_core import text
     assert text.undrawable({"text": "Café नमस्ते 100%"}) == []
     assert text.undrawable({"text": "sun \N{SUN WITH FACE}"}) == ["\N{SUN WITH FACE}"]
+
+
+def test_a_faint_cut_in_a_burst_does_not_shift_the_rest():
+    pairs, extra = check.match_cuts([264, 267, 270, 273, 276], [264, 267, 273, 276], 4)
+    assert pairs == [(264, 264), (267, 267), (270, None), (273, 273), (276, 276)] and not extra
