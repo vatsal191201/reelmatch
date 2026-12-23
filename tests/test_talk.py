@@ -1,4 +1,6 @@
 """Talking-head logic on word lists, plus one real pass through speech recognition."""
+from difflib import SequenceMatcher
+
 import pytest
 from conftest import tool
 
@@ -87,7 +89,13 @@ def test_spoken_result_says_only_kept_lines(spoken):
     d, r = spoken
     again = tool("talk", r["video"], "--project", "t2", "--list", "--model", "tiny", "--language", "en", projects=d)
     heard = " ".join(l["text"] for l in again["lines"]).lower()
-    assert "start again" not in heard and "five tasks" in heard and "try it for one week" in heard
+    said = " ".join(l["text"] for l in r["lines"] if l["keep"]).lower()
+    # The small test model mishears a word here and there ("tasks"/"tests"), so compare likeness, not spelling.
+    alike = lambda a, b: SequenceMatcher(None, a, b, autojunk=False).ratio()
+    assert "start again" not in heard and "sorry" not in heard
+    assert alike(said, heard) > .85, (said, heard)
+    everything = " ".join(l["text"] for l in r["lines"]).lower()
+    assert alike(said, heard) > alike(everything, heard) + .05  # and it is closer to the edit than to the raw recording
 
 
 @real
