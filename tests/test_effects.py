@@ -312,3 +312,11 @@ def test_only_things_that_stand_up_are_flashed():
     near = np.where(post > 0, .66, ground).astype(np.float32)
     assert stage.standing(patch, near) < .1 < .3 < stage.standing(post, near)
     assert stage.standing(patch, np.full_like(near, .02)) < .1
+
+
+def test_small_line_and_letter_flashes_show_on_a_pale_sky():
+    pale, dark = np.float32([225, 215, 205]), np.float32([110, 80, 20])
+    red = "#600203"
+    assert stage.contrast(stage.bgr("#fdfdfd"), pale) < 1.6 < stage.contrast(stage.bgr("#e5e4e0"), dark)
+    glow = stage.bgr(stage.lit(red))
+    assert stage.contrast(glow, pale) > 1.8 and stage.contrast(glow, stage.bgr(red)) > 2

@@ -148,6 +148,13 @@ def title_colour(wanted, backdrop):
     return max(("#f4efe6", "#1b1512"), key=lambda c: contrast(bgr(c), backdrop))
 
 
+def lit(colour):
+    """The same colour as if a light came on behind it."""
+    hsv = cv2.cvtColor(np.uint8([[bgr(colour)]]), cv2.COLOR_BGR2HSV)[0, 0]
+    b, g, r = cv2.cvtColor(np.uint8([[[hsv[0], round(hsv[1] * .85), 255]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
 # ---------- things to flash ----------
 
 def standing(part, near):
@@ -356,6 +363,10 @@ def place_title(plan, title, i, workdir):
     title["color"] = title_colour(asked["color"], fit["backdrop"])
     if title["color"] != asked["color"]:
         said.append("The title's colour was changed: the reference's could not be read on this picture.")
+    line = title.get("subline")
+    if line:  # a white line and white flashes vanish on a pale sky
+        wanted = line.setdefault("asked_color", line["color"])
+        line["color"] = wanted if contrast(bgr(wanted), fit["backdrop"]) >= 2 else title["color"]
     if title.get("behind") and fit["hidden"] < .008:
         said.append("Nothing in the opening shot stands in front of the title, so it is not partly hidden as in the reference.")
     # Letter flashes: one per letter of our word, sharing the reference's stretch of time.
@@ -365,7 +376,8 @@ def place_title(plan, title, i, workdir):
         a, b = title.setdefault("letters_from", a), title.setdefault("letters_to", b)
         count = sum(not c.isspace() for c in title["text"])
         marks = [a + round((b - a) * k / count) for k in range(count + 1)]
-        model = flashes[0]
+        model = {"asked_color": flashes[0]["color"], **flashes[0]}
+        model["color"] = model["asked_color"] if contrast(bgr(model["asked_color"]), fit["backdrop"]) >= 1.6 else lit(title["color"])
         plan["effects"] = [e for e in plan["effects"] if e["type"] != "letter_flash"]
         plan["effects"] += [{**model, "id": f"l{k + 1}", "letter": k + 1, "start_frame": marks[k], "end_frame": marks[k + 1]} for k in range(count) if marks[k + 1] > marks[k]]
         plan["effects"].sort(key=lambda e: e["start_frame"])
@@ -396,9 +408,13 @@ def judge(plan, workdir):
         points = 0.0
         a, b = shot["start_frame"], shot["end_frame"]
         if any(e["type"] == "silhouette" and e["end_frame"] == a for e in effects):
-            who = vision.people(stills(trial, i, [0], workdir)[0], .4)
+            views = [vision.people(f, .4) for f in stills(trial, i, sorted({0, *three(shot)}), workdir)]
+            who = views[0]
             points += (.6 * who[0]["fit"] - .2 + .1 * (.02 < who[0]["area"] < .3)) if who else -1.0
             points -= .6 if who and (who[0]["mask"][:3] > .5).any() else 0  # a silhouette without its head is no silhouette
+            if who:  # someone a post or a passer-by covers later is a poor payoff
+                area = [sum(p["area"] for p in v if p["area"] > .3 * who[0]["area"]) for v in views]
+                points -= .8 * (1 - min(area) / area[0])
         if title and a <= title["start_frame"] < b:
             fit = fit_title(stills(trial, i, three(shot), workdir), {**title, "text": title["text"] or title["reference_text"]})
             points += .45 * np.clip(fit["points"], -1, 1.2) if fit else -1.0

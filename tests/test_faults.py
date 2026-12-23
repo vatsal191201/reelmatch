@@ -140,3 +140,13 @@ def test_the_reference_keeps_its_shape_unless_asked(tmp_path):
     upright(plan)
     assert (plan["output"]["width"], plan["output"]["height"]) == (1080, 1920)
     assert media.even(plan["effects"][0]["h"] * 1920) < 140
+
+
+def test_heads_stay_in_the_frame_and_the_reel_ends_on_someone():
+    clips = [clip("whole", BEACH, people=1, quality=.5), clip("headless", BEACH, people=1, quality=.9)] + [clip(f"sea{i}", BEACH, quality=.9) for i in range(3)]
+    for s in clips[1]["seen"]:
+        s["cut"] = True
+    plan = pattern([25, 25, 25])
+    plan["shots"][-1]["framing"] = {"person": True, "people": 1, "size": .6, "x": .5}
+    footage.fill(plan, clips)
+    assert plan["shots"][-1]["clip"]["path"] == "/whole.mp4"

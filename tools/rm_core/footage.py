@@ -24,13 +24,13 @@ def faces(grey):
 
 
 def who(f):
-    """The most prominent person: height as a share of the picture, centre, and how many people there are."""
+    """The most prominent person: height as a share of the picture, centre, whether the top edge cuts the head, and how many people there are."""
     h, w = f.shape[:2]
     boxes = [d["box"] for d in vision.detect(f, .45) if d["kind"] == "person"]
     if not boxes:
-        return {"people": 0, "size": 0.0, "px": .5, "py": .5}
+        return {"people": 0, "size": 0.0, "px": .5, "py": .5, "cut": False}
     x0, y0, x1, y1 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-    return {"people": len(boxes), "size": round((y1 - y0) / h, 3), "px": round((x0 + x1) / 2 / w, 3), "py": round((y0 + y1) / 2 / h, 3)}
+    return {"people": len(boxes), "size": round((y1 - y0) / h, 3), "px": round((x0 + x1) / 2 / w, 3), "py": round((y0 + y1) / 2 / h, 3), "cut": bool(y0 < .02 * h)}
 
 
 def pack(vectors):
@@ -190,7 +190,7 @@ def story_light(plan, story):
     return out
 
 
-def suits(clip, w, need, shot, story, want_light, wants_person):
+def suits(clip, w, need, shot, story, want_light, wants_person, closing=False):
     """What the picture shows against what the slot asks for, per window: (points, index of the nearest look at the clip)."""
     times = story["times"][clip["path"]]
     at = np.abs((w["start"] + need / 2)[:, None] - times).argmin(1)
@@ -204,6 +204,10 @@ def suits(clip, w, need, shot, story, want_light, wants_person):
         points = points + np.where(size > 0, .22 * np.exp(-np.abs(np.log(np.maximum(size, .02) / frame["size"]))), -.1)
     elif frame:
         points = points - .1 * (size > .3)
+    if closing and frame.get("person") and frame["size"] >= .12:  # a reel that ends on someone should not end on a detail
+        points = points + np.where(size > .15, .3, -.3)
+    beheaded = np.array([s.get("cut", False) for s in clip["seen"]])
+    points = points - .45 * ((beheaded[at] & (size > .15)) | (beheaded[first] & (first_size > .15)))
     if want_light is not None:
         light = story["light"][clip["path"]][at]
         points = points - np.where(light < 0, .15, .45 * (light != want_light))
@@ -238,7 +242,7 @@ def options(plan, clips, index, avoid=(), most=4, allow_reuse=False, story=None,
         s = score(w, shot) - .12 * min(2.5, max(0, blow_up - 1.5)) - (.25 if speed < 1 else 0) - (.5 if length * speed > clip["duration"] + 1e-3 else 0)
         look = None
         if story and clip["path"] in story["times"]:
-            points, look = suits(clip, w, need, shot, story, want_light, wants_person)
+            points, look = suits(clip, w, need, shot, story, want_light, wants_person, index == len(plan["shots"]) - 1)
             s = s + points
             for v in beside:  # neighbours should not look the same
                 s = s - .25 * np.clip((story["vectors"][clip["path"]][look] @ v - .84) / .1, 0, 1)
@@ -303,7 +307,10 @@ def fill(plan, clips, topic=None, judge=None):
             per_clip = {}  # compare different clips, not three moments of one
             for o in found:
                 per_clip.setdefault(o["path"], o)
-            close = [o for o in list(per_clip.values())[:5 if first else 4] if o["score"] > pick["score"] - .5]
+            look_at = list(per_clip.values())[:5 if first else 4]
+            if first and i:  # the person a silhouette promises: other moments of the same clip may show them better
+                look_at += [o for o in found if o not in look_at][:4]
+            close = [o for o in look_at if o["score"] > pick["score"] - .5]
             pick = max(close, key=lambda o: o["score"] + judge(i, o)) if len(close) > 1 else pick
         place(plan["shots"][i], pick)
         if pick["speed"] < 1:

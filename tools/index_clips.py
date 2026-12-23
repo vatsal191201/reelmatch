@@ -23,7 +23,7 @@ def index_folder(folder, cache=None):
     def one(p):
         stamp = [p.stat().st_size, int(p.stat().st_mtime)]
         known = old.get(str(p.resolve()))
-        if known and known["stamp"] == stamp and "vectors" in known:
+        if known and known["stamp"] == stamp and all("cut" in s for s in known.get("seen", [{}])):
             return known
         try:
             info = media.probe(p)
