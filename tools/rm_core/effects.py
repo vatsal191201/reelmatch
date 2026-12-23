@@ -177,7 +177,7 @@ def _by_colour(frames, a, b, house, longest):
 
 def _house_colour(found, pixels):
     """Editors flash one colour throughout. Fills of any other shade are glints and passing highlights."""
-    sure = [f for f in found if len(f["core"][0]) > .002 * pixels and f["spread"] < 2.2]
+    sure = [f for f in found if len(f["core"][0]) > .002 * pixels and f["spread"] < 3.6]
     if not sure:
         return [], None
     score = lambda c: sum(len(f["core"][0]) ** .5 for f in sure if np.abs(f["colour"] - c).max() <= 10)
