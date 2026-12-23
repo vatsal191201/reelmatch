@@ -228,11 +228,11 @@ def thing_mask(outline, thing, picture):
     return stick.soften(outline.full(low), picture, middle=.3)
 
 
-def runs(effects):
+def runs(plan):
     """Object flashes that belong together: same shot, hardly a pause between them."""
     out = []
-    for e in sorted((e for e in effects if e["type"] == "object_flash"), key=lambda e: e["start_frame"]):
-        if out and e["shot"] == out[-1][-1]["shot"] and e["start_frame"] - out[-1][-1]["end_frame"] <= 2:
+    for e in sorted((e for e in plan.get("effects", []) if e["type"] == "object_flash"), key=lambda e: e["start_frame"]):
+        if out and shot_at(plan, e["start_frame"]) == shot_at(plan, out[-1][-1]["start_frame"]) and e["start_frame"] - out[-1][-1]["end_frame"] <= 2:
             out[-1].append(e)
         else:
             out.append([e])
@@ -296,7 +296,7 @@ def prepare(plan, workdir):
         elif title.get("made_for") != key:
             said += place_title(plan, title, i, workdir)
             title["made_for"] = key
-    for run in runs(effects):
+    for run in runs(plan):
         i = shot_at(plan, run[0]["start_frame"])
         key = source(plan["shots"][i])
         if run[0].get("made_for") == key:
@@ -385,7 +385,7 @@ def judge(plan, workdir):
         if title and a <= title["start_frame"] < b:
             fit = fit_title(stills(trial, i, three(shot), workdir), {**title, "text": title["text"] or title["reference_text"]})
             points += .45 * np.clip(fit["points"], -1, 1.2) if fit else -1.0
-        mine = [r for r in runs(effects) if a <= r[0]["start_frame"] < b]
+        mine = [r for r in runs(plan) if a <= r[0]["start_frame"] < b]
         if mine:
             run = max(mine, key=len)
             things = find_things(stills(trial, i, [run[0]["start_frame"] - a], workdir)[0], [e["area"] for e in run], quick=True)
@@ -441,6 +441,8 @@ class Stage:
         self.others = [e for e in effects if e["type"] in ("bw_to_colour", "negative", "light_leak", "grid", "word_captions") and e.get("on", True)]
         self.followed, self.kept, self.warnings = {}, {}, []
         self._set_title()
+        # Worked out before the first frame: opening a second big clip in the middle of a render costs memory.
+        self.outlines = {e["end_frame"]: self._outline(e) for e in self.shapes}
 
     # The title
 
@@ -560,7 +562,7 @@ class Stage:
                 self._flash(n, frame, clean, e)
         for e in self.shapes:
             if e["start_frame"] <= n < e["end_frame"]:
-                blend(frame, bgr(e["color"]), self._silhouette(e))
+                blend(frame, bgr(e["color"]), self.outlines[e["end_frame"]])
         for e in busy:
             if e["type"] == "bw_to_colour":
                 frame[:] = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)[..., None]
@@ -572,13 +574,12 @@ class Stage:
                 self._words(n, frame, e)
         return frame
 
-    def _silhouette(self, e):
-        if e["end_frame"] not in self.kept:
-            first = self.first_frame_of(shot_at(self.plan, e["end_frame"]))
-            who = vision.people(first, .4)
-            who = [p for p in who if p["area"] > .3 * who[0]["area"]]
-            self.kept = {e["end_frame"]: stick.soften(np.max([p["mask"] for p in who], 0), first, middle=.38) if who else np.zeros((self.H, self.W), np.float32)}
-        return self.kept[e["end_frame"]]
+    def _outline(self, e):
+        """The people the next shot opens on, exactly where they will stand."""
+        first = self.first_frame_of(shot_at(self.plan, e["end_frame"]))
+        who = vision.people(first, .4)
+        who = [p for p in who if p["area"] > .3 * who[0]["area"]]
+        return stick.soften(np.max([p["mask"] for p in who], 0), first, middle=.38) if who else np.zeros((self.H, self.W), np.float32)
 
     def _grid(self, n, e):
         """Tiles of other moments light up one by one on black."""

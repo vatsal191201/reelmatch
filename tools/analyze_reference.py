@@ -138,7 +138,8 @@ def sheet(proxy, plan, out):
 def correct(project, add, remove):
     """Add or remove cuts by hand (times in seconds), then measure the shots again."""
     plan = load_plan(project.pattern)
-    sig = detect.scan(media.probe(project.reference / "proxy.mp4"))
+    info = media.probe(project.reference / "proxy.mp4")
+    sig = detect.scan(info)
     fps, n = sig["fps"], sig["frames"]
     marks = [{"frame": s["start_frame"], **s["transition_in"]} for s in plan["shots"][1:]]
     for t in remove:
@@ -152,6 +153,13 @@ def correct(project, add, remove):
             raise cli.ToolError(f"Cannot add a cut at {t}s", "It is outside the video or there is one already.")
         marks.append({"frame": f, "frames": 0, "type": "cut"})
     plan["shots"] = make_shots(sig, sorted(marks, key=lambda m: m["frame"]), plan["texts"])
+    frames = text.Frames(info)
+    for s in plan["shots"]:
+        s["framing"] = framing(frames[(s["start_frame"] + s["end_frame"]) // 2])
+    vision.release()
+    for e in plan.get("effects", []):
+        if "shot" in e:
+            e["shot"] = next(s["id"] for s in plan["shots"] if e["start_frame"] < s["end_frame"])
     return refresh_times(plan)
 
 

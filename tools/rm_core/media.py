@@ -147,7 +147,7 @@ def read_frames(info, width, height, fps, start=0.0, count=None, speed=1.0, crop
     vf += ["setsar=1", "format=bgr24"]
     cmd = [binary("ffmpeg"), "-v", "error", "-nostdin"]
     if big := info["width"] * info["height"] > 2.5e6:  # every decoding thread holds several full pictures
-        cmd += ["-threads", "4"]
+        cmd += ["-threads", "3"]
     if rough and (big or info["fps_measured"] > 40):
         cmd += ["-skip_frame", "noref"]
     if start > 0:
@@ -240,6 +240,7 @@ class Writer:
         cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
                        "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
                 "-c:v", "libx264", "-preset", "veryfast" if draft else "medium", "-crf", str(crf or (23 if draft else 18)),
+                "-threads", "4", "-rc-lookahead", "24",  # the encoder's queue of full pictures is the largest single use of memory
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 "-movflags", "+faststart", str(self.path)]
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.err)

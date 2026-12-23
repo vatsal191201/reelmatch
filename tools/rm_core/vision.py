@@ -2,9 +2,12 @@
 
 Weights are fetched by /setup into models/ (never committed) and checked against the hashes below.
 """
+import ctypes
 import functools
+import gc
 import hashlib
 import os
+import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -88,6 +91,12 @@ def _net(name):
 def release():
     """Let go of every loaded model; the next use loads it again."""
     _net.cache_clear()
+    gc.collect()
+    if sys.platform == "linux":  # glibc keeps freed memory to itself until asked
+        try:
+            ctypes.CDLL(None).malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
 
 
 def _tensor(bgr, size, mean=(.485, .456, .406), std=(.229, .224, .225)):
