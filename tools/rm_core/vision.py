@@ -15,14 +15,14 @@ from .cli import ToolError, log
 from .plan import ROOT
 
 _HF = "https://huggingface.co/{}/resolve/{}/{}"
-_SAM = ("Xenova/slimsam-77-uniform", "5850ab45f587c112167512ffef949107115e26a0")
+_SAM = ("Acly/MobileSAM", "0d3b403339b4674a82493d5e97964dd78089ddc8")
 _CLIP = ("Xenova/clip-vit-base-patch32", "6b7c523703ae26e39be4b03774966f8571c7f523")
 # file: (what it is, licence, bytes, sha256, address)
 MODELS = {
-    "segment_encoder.onnx": ("SlimSAM-77, outlines", "Apache-2.0", 23276014, "9f8433273a6750b587779baa0cf5508111001bf7e7acfcf585d370139fd366d0",
-                             _HF.format(*_SAM, "onnx/vision_encoder.onnx")),
-    "segment_decoder.onnx": ("SlimSAM-77, outlines", "Apache-2.0", 16557892, "f4514391764fbd56e08e119060d874ecd7d52994bfb1968af159e12d4943b5bb",
-                             _HF.format(*_SAM, "onnx/prompt_encoder_mask_decoder.onnx")),
+    "outline_encoder.onnx": ("MobileSAM, outlines", "MIT", 28157093, "580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749",
+                             _HF.format(*_SAM, "mobile_sam_image_encoder.onnx")),
+    "outline_decoder.onnx": ("MobileSAM, outlines", "MIT", 16496559, "8976b90a87ba50a6a72217a5ff994f7d25ce16f2229fcc1ed259e1294c622ffe",
+                             _HF.format(*_SAM, "sam_mask_decoder_multi.onnx")),
     "depth.onnx": ("Depth Anything V2 Small, near and far", "Apache-2.0", 27258801, "fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
                    _HF.format("onnx-community/depth-anything-v2-small", "4472b7362082ad9968fee890ca0f1e5aca36b93d", "onnx/model_quantized.onnx")),
     "detect.onnx": ("YOLOX-S, people and things", "Apache-2.0", 35858002, "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
@@ -76,7 +76,15 @@ def _net(name):
     path = folder() / name
     if not path.exists():
         raise ToolError(f"The picture model {name} is missing", "Run /setup first.")
-    return onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    # Without the arena, memory goes back to the computer after every picture instead of being kept for the next.
+    options = onnxruntime.SessionOptions()
+    options.enable_cpu_mem_arena = options.enable_mem_pattern = False
+    return onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def release():
+    """Let go of every loaded model; the next use loads it again."""
+    _net.cache_clear()
 
 
 def _tensor(bgr, size, mean=(.485, .456, .406), std=(.229, .224, .225)):
@@ -120,24 +128,23 @@ class Outliner:
     def __init__(self, bgr):
         self.h, self.w = bgr.shape[:2]
         self.k = 1024 / max(self.h, self.w)
-        size = round(self.w * self.k), round(self.h * self.k)
-        x = np.zeros((1, 3, 1024, 1024), np.float32)
-        x[:, :, :size[1], :size[0]] = _tensor(bgr, size)
-        self.code, self.where = _net("segment_encoder.onnx").run(None, {"pixel_values": x})
-        self.size = size
+        self.size = round(self.w * self.k), round(self.h * self.k)
+        small = cv2.resize(bgr, self.size, interpolation=cv2.INTER_AREA if self.k < 1 else cv2.INTER_CUBIC)
+        self.code = _net("outline_encoder.onnx").run(None, {"input_image": small[..., ::-1].astype(np.float32)})[0]
 
     def at(self, groups):
         """For each group of (x, y, wanted) points: three candidate masks as (score, steadiness, soft mask at 256)."""
-        most = max(map(len, groups))
-        pts = np.zeros((1, len(groups), most, 2), np.float32)
-        lab = np.full((1, len(groups), most), -10, np.int64)
-        for i, g in enumerate(groups):
-            for j, (x, y, want) in enumerate(g):
-                pts[0, i, j], lab[0, i, j] = (x * self.k, y * self.k), int(want)
-        iou, low = _net("segment_decoder.onnx").run(None, {"input_points": pts, "input_labels": lab, "image_embeddings": self.code,
-                                                             "image_positional_embeddings": self.where})
-        firm = (low[0] > 1).sum((2, 3)) / np.maximum((low[0] > -1).sum((2, 3)), 1)  # an outline that hardly depends on the threshold
-        return [[(float(iou[0, i, c]), float(firm[i, c]), low[0, i, c]) for c in range(3)] for i in range(len(groups))]
+        out = []
+        for g in groups:
+            pts = np.float32([[(x * self.k, y * self.k) for x, y, _ in g] + [(0, 0)]])
+            lab = np.float32([[int(want) for _, _, want in g] + [-1]])
+            _, iou, low = _net("outline_decoder.onnx").run(None, {
+                "image_embeddings": self.code, "point_coords": pts, "point_labels": lab, "mask_input": np.zeros((1, 1, 256, 256), np.float32),
+                "has_mask_input": np.zeros(1, np.float32), "orig_im_size": np.float32([64, 64])})
+            low = low[0, 1:]
+            firm = (low > 1).sum((1, 2)) / np.maximum((low > -1).sum((1, 2)), 1)  # an outline that hardly depends on the threshold
+            out.append([(float(iou[0, c + 1]), float(firm[c]), low[c]) for c in range(3)])
+        return out
 
     def full(self, low):
         """A 256-pixel soft mask as crisp 0..1 coverage at the picture's own size."""

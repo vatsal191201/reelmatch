@@ -90,6 +90,7 @@ def analyse(proxy, sound=None, duration=None, want_text=True, masks_dir=None, wa
     if want_effects:
         for s in shots:
             s["framing"] = framing(frames[(s["start_frame"] + s["end_frame"]) // 2])
+        vision.release()
     on_beat = [min(abs(m["frame"] / fps - t) for t in beat["beats"]) <= 1.5 / fps for m in marks] if beat["beats"] else []
     beat["cuts_on_beat"] = round(float(np.mean(on_beat)), 3) if on_beat else None
     take = np.linspace(0, n - 1, min(60, n)).astype(int)

@@ -142,9 +142,8 @@ def _by_colour(frames, a, b, house, longest):
         return near[t]
     out = []
     for t in range(a, b):
-        other = t - 1 if t > a else None
-        now = close(t)
-        if other is None:
+        now, other = close(t), t - 1
+        if t == a:
             continue
         jump = _jump(frames[t], frames[other])
         fresh = (now <= 7) & (close(other) > 7) & (jump > 9)
