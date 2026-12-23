@@ -89,7 +89,7 @@ def _still_filled(f, fill):
     return (np.abs(f[fill["core"]].astype(np.int16) - fill["colour"]).max(1) <= 12).mean() > .7
 
 
-def find_fills(frames, edges, fps):
+def find_fills(frames, edges, fps, title=None):
     """Every short solid fill: {start, end, mask, colour, before} where `before` is a frame showing the real object."""
     h, w = frames[0].shape[:2]
     least, longest, lit = max(12, .00004 * w * h), int(round(fps * 1.0)), Lit(frames)
@@ -117,6 +117,8 @@ def find_fills(frames, edges, fps):
     with ThreadPoolExecutor(4) as pool:
         found = [f for part in pool.map(one_shot, edges, edges[1:]) for f in part]
     found, house = _house_colour(found, w * h)
+    if title:
+        found += [f for f in _coloured_letters(frames, title, longest) if not any(o["start"] < f["end"] and o["end"] > f["start"] and (o["mask"] & f["mask"]).any() for o in found)]
     if house is not None:
         with ThreadPoolExecutor(4) as pool:
             extra = [f for part in pool.map(lambda a, b: _by_colour(frames, a, b, house, longest), edges, edges[1:]) for f in part]
@@ -134,6 +136,45 @@ def find_fills(frames, edges, fps):
         more = [f for f in found if not any(f is k for k in keep) and any(-1 <= max(f["start"], k["start"]) - min(f["end"], k["end"]) <= 3 for k in keep)]
         keep += more
     return keep
+
+
+def _coloured_letters(frames, title, longest):
+    """Letters of the title that light up in a colour other than the usual near-white: title-coloured, then flat in another colour, then back."""
+    from PIL import ImageColor
+    h, w = frames[0].shape[:2]
+    own = np.array(ImageColor.getrgb(title["color"])[::-1], np.int16)
+    x0, x1 = (max(0, min(w, round((title["x"] + k * (title["w"] / 2 + .02)) * w))) for k in (-1, 1))
+    y0, y1 = (max(0, min(h, round((title["y"] + k * (title["h"] / 2 + .02)) * h))) for k in (-1, 1))
+    crop = lambda t: frames[t][y0:y1, x0:x1]
+    titled = lambda f: np.abs(f.astype(np.int16) - own).max(2) < 40
+    out = []
+    for t in range(title["start_frame"] + 1, title["end_frame"]):
+        now, was = crop(t), crop(t - 1)
+        fresh = titled(was) & (_jump(now, was) > 60)
+        n, lbl, stats, _ = cv2.connectedComponentsWithStats(fresh.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            if stats[i, 3] < .5 * title["h"] * h:
+                continue
+            core = cv2.erode((lbl == i).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            if core.sum() < 12:
+                continue
+            shape = (lbl == i).astype(np.uint8)
+            ring = (cv2.dilate(shape, np.ones((11, 11), np.uint8)) > 0) & (cv2.dilate(shape, np.ones((5, 5), np.uint8)) == 0)
+            # Someone walking across the word changes what is around the letter too, and covers it a strip at a time.
+            if (_jump(now, was)[ring] > 40).mean() > .15 or titled(now)[ring].mean() > .25:
+                continue
+            colour = np.median(now[core], 0)
+            still = lambda k: (np.abs(crop(k)[core].astype(np.int16) - colour).max(1) <= 16).mean() > .8
+            e = t
+            while e < title["end_frame"] and e - t <= longest and still(e):
+                e += 1
+            if e == t or e - t > longest or e >= title["end_frame"] or titled(crop(e))[core].mean() < .7:
+                continue
+            mask, where = np.zeros((h, w), bool), np.nonzero(core)
+            mask[y0:y1, x0:x1] = lbl == i
+            out.append({"mask": mask, "core": (where[0] + y0, where[1] + x0), "colour": colour, "spread": 0.0, "start": t, "end": e, "before": t - 1})
+    alike = lambda f: sum(np.abs(f["colour"] - o["colour"]).max() <= 16 for o in out)
+    return [f for f in out if alike(f) > 1]
 
 
 def _by_colour(frames, a, b, house, longest):
@@ -381,7 +422,7 @@ def find_effects(frames, thumbs, edges, fps, title=None, masks_dir=None, caption
     grids = find_grids(frames, edges, fps)
     in_grid = lambda t: any(g["start_frame"] <= t < g["end_frame"] for g in grids)
     kinds = {}
-    for g in deliberate(merge_parts([f for f in find_fills(frames, edges, fps) if not in_grid(f["start"])]), edges, frames):
+    for g in deliberate(merge_parts([f for f in find_fills(frames, edges, fps, title) if not in_grid(f["start"])]), edges, frames):
         s, e = g["start"], g["end"]
         shot = next(i for i, x in enumerate(edges[1:]) if s < x)
         x, y, w, h = _box(g["mask"])

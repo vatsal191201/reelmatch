@@ -223,7 +223,7 @@ def find_things(frame, sizes, most=8, quick=False):
             found = [o for o in found if (part & o["part"]).sum() <= .35 * min(part.sum(), o["part"].sum())]
             found.append({"points": [[round(group[0][0] / w, 4), round(group[0][1] / h, 4)]], "area": area, "part": part, "big": big, "good0": score * firm,
                           "x": float((xs[0] + xs[-1] + 1) / 2 / W), "y": float((ys[0] + ys[-1] + 1) / 2 / H), "w": float((xs[-1] - xs[0] + 1) / W), "h": float((ys[-1] - ys[0] + 1) / H),
-                          "good": score * firm + .25 * min(1, stands_out / 60) - .12 * abs(math.log(area / typical)) - .1 * sides + .15 * min(1, solid / .5)})
+                          "good": score * firm + .25 * min(1, stands_out / 60) - .12 * abs(math.log(area / typical)) - .2 * sides + .15 * min(1, solid / .5)})
     if quick or not found:
         return found
     crops = []

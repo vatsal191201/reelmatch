@@ -5,7 +5,7 @@ import pytest
 from synth import Scene, make_clip
 
 import analyze_reference
-from rm_core import agree, media, stage, stick, vision
+from rm_core import agree, effects, media, stage, stick, vision
 from rm_core.plan import refresh_times, shift_effects
 
 W, H, FPS = 960, 720, 25
@@ -320,3 +320,18 @@ def test_small_line_and_letter_flashes_show_on_a_pale_sky():
     assert stage.contrast(stage.bgr("#fdfdfd"), pale) < 1.6 < stage.contrast(stage.bgr("#e5e4e0"), dark)
     glow = stage.bgr(stage.lit(red))
     assert stage.contrast(glow, pale) > 1.8 and stage.contrast(glow, stage.bgr(red)) > 2
+
+
+def test_letters_may_flash_in_any_colour():
+    frames = []
+    for t in range(40):
+        f = np.full((270, 360, 3), (225, 215, 205), np.uint8)
+        for k in range(4):
+            on = 10 + 3 * k <= t < 13 + 3 * k
+            cv2.rectangle(f, (90 + 45 * k, 80), (120 + 45 * k, 114), (40, 40, 255) if on else (3, 2, 96), -1)
+        if t > 25:  # someone walks across the word
+            cv2.rectangle(f, (60 + 8 * (t - 25), 60), (100 + 8 * (t - 25), 270), (30, 30, 35), -1)
+        frames.append(f)
+    title = {"start_frame": 2, "end_frame": 38, "x": .5, "y": 97 / 270, "w": .5, "h": 34 / 270, "color": "#600203"}
+    found = effects.find_fills(frames, [0, 40], 25, title)
+    assert [(f["start"], f["end"]) for f in found] == [(10 + 3 * k, 13 + 3 * k) for k in range(4)]
