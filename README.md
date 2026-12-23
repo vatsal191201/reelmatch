@@ -6,6 +6,11 @@ text style, effects and look, made only from your footage.
 ReelMatch is a folder you open in [Claude Code](https://claude.com/claude-code) or the Claude desktop app. Claude is the editor: it runs the
 tools here, looks at the result next to the reference, fixes what is off, and takes your notes in plain English.
 
+![A saved night-city reel on the left, the same edit made from beach clips on the right, cutting together](docs/side_by_side.gif)
+
+*Left: the reel to copy. Right: ReelMatch's version from 20 beach clips, with a new title. It found the cuts, title, flashes and outline; most of the shots were then
+chosen with notes. Both reels use free stock clips from [Mixkit](https://mixkit.co/license/#videoFree).*
+
 ![Reference and result, shot by shot](examples/side_by_side.jpg)
 
 *The bundled example. In each pair, the left is the reference and the right is the match. Both are computer-painted, so there is no one's footage here.*
