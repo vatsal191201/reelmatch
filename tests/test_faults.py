@@ -56,6 +56,13 @@ def test_the_day_runs_forwards():
     assert order == sorted(order) and set(order) == {0, 1, 2}, order
 
 
+def test_only_a_rapid_burst_may_jump_about_the_day():
+    clips = [clip(f"day{i}", BEACH) for i in range(3)] + [clip(f"sunset{i}", BEACH, SUNSET) for i in range(3)]
+    plan = pattern([40, 5, 4, 5, 40, 40] + [3] * 8)
+    lights = footage.story_light(plan, footage.understand(clips))
+    assert lights[:6] == [0, 0, 0, 0, 1, 1] and lights[6:] == [None] * 8, lights
+
+
 def test_the_shot_after_a_silhouette_opens_on_a_person():
     clips = [clip(f"sea{i}", BEACH, quality=.9) for i in range(4)] + [clip("friend", BEACH, people=1, quality=.5)]
     plan = pattern([25, 25, 25], [{"type": "silhouette", "id": "e1", "start_frame": 40, "end_frame": 50}])

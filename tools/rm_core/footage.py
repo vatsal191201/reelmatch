@@ -170,7 +170,7 @@ def understand(clips, topic=None):
 
 
 def story_light(plan, story):
-    """Which light each shot should have, so the day runs forwards: day, then sunset, then night. None for flickers too short to read."""
+    """Which light each shot should have, so the day runs forwards: day, then sunset, then night. None inside a rapid burst, which may flash through all of it."""
     count = np.zeros(3)
     for p, l in story["light"].items():
         clear = l[l >= 0]
@@ -183,9 +183,10 @@ def story_light(plan, story):
     edges = np.cumsum(count) / count.sum()
     slow = [s for s in plan["shots"] if s["end_frame"] - s["start_frame"] >= .25 * fps]
     end, out = max(s["end_frame"] for s in slow or plan["shots"]), []
-    for s in plan["shots"]:
-        short = s["end_frame"] - s["start_frame"] < .25 * fps
-        out.append(None if short else int(np.searchsorted(edges, min((s["start_frame"] + s["end_frame"]) / 2 / end, .999), side="right")))
+    short = [s["end_frame"] - s["start_frame"] < .25 * fps for s in plan["shots"]]
+    burst = [any(all(short[k:k + 5]) and k + 5 <= len(short) for k in range(max(i - 4, 0), i + 1)) for i in range(len(short))]
+    for s, rapid in zip(plan["shots"], burst):
+        out.append(None if rapid else int(np.searchsorted(edges, min((s["start_frame"] + s["end_frame"]) / 2 / end, .999), side="right")))
     return out
 
 
@@ -195,7 +196,7 @@ def suits(clip, w, need, shot, story, want_light, wants_person):
     at = np.abs((w["start"] + need / 2)[:, None] - times).argmin(1)
     first = np.abs(w["start"][:, None] - times).argmin(1)
     size, first_size = (np.array([s["size"] for s in clip["seen"]])[k] for k in (at, first))
-    points = np.full(len(at), -.7 * story["strange"][clip["path"]])
+    points = np.full(len(at), -(.7 + .5 * min(1, need)) * story["strange"][clip["path"]])  # a stray subject hurts more the longer it stays
     frame = shot.get("framing") or {}
     if wants_person:  # the shot after a silhouette must open on a clear person
         points = points + np.where(first_size > .3, .35, np.where(first_size > .15, 0, -1.2))
@@ -205,7 +206,7 @@ def suits(clip, w, need, shot, story, want_light, wants_person):
         points = points - .1 * (size > .3)
     if want_light is not None:
         light = story["light"][clip["path"]][at]
-        points = points - np.where(light < 0, .05, .45 * (light != want_light))
+        points = points - np.where(light < 0, .15, .45 * (light != want_light))
     return points, at
 
 
@@ -288,7 +289,7 @@ def fill(plan, clips, topic=None, judge=None):
     order = sorted((i for i, s in enumerate(plan["shots"]) if not s.get("clip")),
                    key=lambda i: (i not in busy, i != 0, -(plan["shots"][i]["end_frame"] - plan["shots"][i]["start_frame"])))
     for i in order:
-        want = {"story": story, "want_light": lights[i], "most": 5 if judge and i in busy else 4}
+        want = {"story": story, "want_light": lights[i], "most": 24 if judge and i in busy else 4}
         found = options(plan, clips, i, **want)
         if not found:
             found = options(plan, clips, i, allow_reuse=True, **want)
@@ -299,7 +300,10 @@ def fill(plan, clips, topic=None, judge=None):
         pick = found[0]
         if judge and i in busy:
             first = i == 0 or any(e["type"] == "silhouette" and e["end_frame"] == plan["shots"][i]["start_frame"] for e in plan["effects"])
-            close = [o for o in found[:5 if first else 3] if o["score"] > pick["score"] - .5]
+            per_clip = {}  # compare different clips, not three moments of one
+            for o in found:
+                per_clip.setdefault(o["path"], o)
+            close = [o for o in list(per_clip.values())[:5 if first else 4] if o["score"] > pick["score"] - .5]
             pick = max(close, key=lambda o: o["score"] + judge(i, o)) if len(close) > 1 else pick
         place(plan["shots"][i], pick)
         if pick["speed"] < 1:

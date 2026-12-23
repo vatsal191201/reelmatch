@@ -165,6 +165,7 @@ def find_things(frame, sizes, most=8, quick=False):
     typical = float(np.exp(np.mean(np.log(np.clip(sizes, 1e-3, .2)))))
     found = []
     edge = cv2.GaussianBlur(frame, (0, 0), 1.5).astype(np.float32)
+    near = vision.depth(frame, 336)
     for group, trio in zip(spots, outline.at(spots)):
         for score, firm, low in trio:
             if score < .8 or firm < .85:
@@ -192,6 +193,10 @@ def find_things(frame, sizes, most=8, quick=False):
             pale = float(edge[core > 0].min(1).mean())
             if stands_out < 14 or pale > 215:
                 continue
+            # A patch of cloud is as far away as the sky around it. A distant tower still stands in front of its sky.
+            away = float(np.median(near[core > 0]))
+            if away < .16 and away - np.percentile(near[rim > 0], 10) < .02:
+                continue
             found = [o for o in found if (part & o["part"]).sum() <= .35 * min(part.sum(), o["part"].sum())]
             found.append({"points": [[round(group[0][0] / w, 4), round(group[0][1] / h, 4)]], "area": area, "part": part, "big": big, "good0": score * firm,
                           "x": float((xs[0] + xs[-1] + 1) / 2 / W), "y": float((ys[0] + ys[-1] + 1) / 2 / H), "w": float((xs[-1] - xs[0] + 1) / W), "h": float((ys[-1] - ys[0] + 1) / H),
@@ -209,7 +214,7 @@ def find_things(frame, sizes, most=8, quick=False):
     for o, (label, belief) in zip(found, vision.name(vision.describe(crops), THINGS + SCENERY)):
         if label in SCENERY and belief > .4:
             continue
-        o["label"], o["good"] = label if label in THINGS else "shape", o["good"] + (.25 * belief if label in THINGS else -.2)
+        o["label"], o["good"] = label if label in THINGS else "shape", o["good"] + (.35 * belief if label in THINGS else -.3)
         out.append({k: v for k, v in o.items() if k not in ("part", "big", "good0")})
     return sorted(out, key=lambda o: -o["good"])[:most]
 
@@ -385,7 +390,7 @@ def judge(plan, workdir):
             run = max(mine, key=len)
             things = find_things(stills(trial, i, [run[0]["start_frame"] - a], workdir)[0], [e["area"] for e in run], quick=True)
             different = min(4, sum(not e.get("repeats") for e in run))
-            points += .4 * min(1, len(things) / different) + .15 * (np.mean([t["good"] for t in things]) - 1 if things else 0)
+            points += .7 * min(1, len(things) / different) + .15 * (np.mean([t["good"] for t in things]) - 1 if things else 0)
         return float(points)
     return look
 
