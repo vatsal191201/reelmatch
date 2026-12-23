@@ -335,3 +335,18 @@ def test_letters_may_flash_in_any_colour():
     title = {"start_frame": 2, "end_frame": 38, "x": .5, "y": 97 / 270, "w": .5, "h": 34 / 270, "color": "#600203"}
     found = effects.find_fills(frames, [0, 40], 25, title)
     assert [(f["start"], f["end"]) for f in found] == [(10 + 3 * k, 13 + 3 * k) for k in range(4)]
+
+
+def test_thin_handwriting_by_the_title_is_read():
+    from rm_core import captions, text
+    line = {"id": "s", "text": "three days by the", "x": .5, "y": .27, "size": .05, "font": "hand", "color": "#ffffff", "align": "center", "shadow": False}
+    frames = []
+    for t in range(60):
+        f = np.full((1080, 1440, 3), (150, 110, 30), np.uint8)
+        if t >= 10:
+            text.composite(f, text.draw(line, 1440, 1080))
+        frames.append(f)
+    title = {"arrives": 8, "end_frame": 60, "x": .5, "y": .37, "w": .5, "h": .12}
+    found = captions._look_closer(frames, title)
+    assert found and "days" in found[0]["reference_text"] and abs(found[0]["y"] - .27) < .025
+    assert not captions._look_closer([frames[-1]] * 60, title)  # there before the title came: not part of it

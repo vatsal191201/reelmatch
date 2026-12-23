@@ -99,7 +99,9 @@ Copy the edit, not the creator's work: ReelMatch never puts the reference's pict
 - Very fast songs (above about 170 BPM) are counted at half speed. Cut times are unaffected.
 - Photos are ignored; it only uses video.
 
-@@SPEED@@
+On a four-core machine without a graphics card, a 12-second reel with every effect took about six minutes from start to finish: 40 seconds to read the
+reference, one to two minutes to look through 16 clips, two and a half to four minutes to choose, place and render, and about a minute to check and review.
+4K, 60 fps HDR clips are at the slow end. Changing one thing later only renders again. Memory stays under 2 GB throughout.
 
 ## Under the hood
 

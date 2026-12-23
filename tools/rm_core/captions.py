@@ -103,8 +103,9 @@ def find_title(frames, texts, shots, sig):
     used = [t["id"]]
     small = [s for s in texts if s is not t and s["h"] < .5 * t["h"] and s["start_frame"] < b and s["end_frame"] > a and abs(s["x"] - t["x"]) < t["w"] / 2
              and t["h"] / 2 - .03 < abs(s["y"] - t["y"]) < t["h"] / 2 + .1]
+    small = small or _look_closer(frames, title)
     if small:
-        used += [s["id"] for s in small]
+        used += [s["id"] for s in small if s.get("id")]
         title["subline"] = _subline(frames, small, title)
     title["start_frame"] = title.pop("arrives")
     return title, used
@@ -152,6 +153,35 @@ def _anchor(sig, t, seen):
 
 def sig_width(sig):
     return sig["greys"].shape[2]
+
+
+def _look_closer(frames, title):
+    """Thin handwriting by a big title often escapes a reading of the whole frame. Read enlarged strips just above and below."""
+    H, W = frames[0].shape[:2]
+    a, b, x0, x1 = title["arrives"], title["end_frame"], int((title["x"] - title["w"] / 2) * W), int((title["x"] + title["w"] / 2) * W)
+    x0, x1 = max(0, x0), min(W, x1)
+    for side in (-1, 1):
+        edge = title["y"] + side * title["h"] / 2
+        y0, y1 = sorted((int((edge - side * .012) * H), int((edge + side * .1) * H)))
+        y0, y1 = max(0, y0), min(H, y1)
+        if y1 - y0 < .04 * H:
+            continue
+
+        def read(k, zoom=960 / max(1, x1 - x0)):
+            strip = cv2.resize(frames[k][y0:y1, x0:x1], None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+            strip = cv2.copyMakeBorder(strip, 60, 60, 0, 0, cv2.BORDER_REPLICATE)
+            found = [r for r in text.ocr(strip) if sum(c.isalpha() for c in r["text"]) >= 2 and r["box"][3] - r["box"][1] < .9 * (strip.shape[0] - 120)]
+            return " ".join(r["text"] for r in sorted(found, key=lambda r: r["box"][0])), [[v / zoom for v in r["box"]] for r in found], sum(r["score"] for r in found)
+        views = [v for v in (read(int(a + (b - a) * u)) for u in (.3, .45, .6, .75)) if v[0]]
+        agree = [v for v in views if sum(text._alike(v[0], o[0]) > .55 for o in views) >= 3]
+        if not agree or a > 1 and text._alike(read(a - 1)[0], agree[0][0]) > .55:  # there before the title: part of the scene
+            continue
+        words, boxes, _ = max(agree, key=lambda v: v[2])
+        left, right = min(c[0] for c in boxes) + x0, max(c[2] for c in boxes) + x0
+        low, high = min(c[1] for c in boxes), max(c[3] for c in boxes)
+        middle = y0 + (low + high) / 2 - 60 * (x1 - x0) / 960
+        return [{"reference_text": words, "x": (left + right) / 2 / W, "w": (right - left) / W, "y": middle / H, "h": (high - low) / H, "start_frame": a, "end_frame": b}]
+    return []
 
 
 def _subline(frames, parts, title):
