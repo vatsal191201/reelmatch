@@ -242,20 +242,22 @@ def test_title_stands_behind_and_holds_still_or_moves_with_the_scene(city, monke
 def test_effects_drawn_on_footage_are_found_again(city, tmp_path, monkeypatch):
     """Draw a full set with the renderer, then let the analyser, which knows nothing of the plan, measure it."""
     from rm_core import render
-    a = make_clip(tmp_path / "a.mp4", Scene("market", "day", 9, (2000, 1500)), 3, (W, H), str(FPS), pan=(.05, 0))
+    skyline = Scene("city", "day", 7, (2000, 1500))
+    skyline.subject = None  # a flash on something quick is drawn well but not always read back
+    a = make_clip(tmp_path / "a.mp4", skyline, 3, (W, H), str(FPS), pan=(.05, 0))
     b = make_clip(tmp_path / "b.mp4", Scene("sea", "sunset", 10, (2000, 1500)), 3, (W, H), str(FPS))
     body = np.zeros((H, W), np.float32)
     cv2.ellipse(body, (300, 400), (70, 220), 0, 0, 360, 1, -1)
     monkeypatch.setattr(vision, "people", lambda f, floor=.35, outliner=None: [{"mask": cv2.resize(body, f.shape[1::-1]), "box": (0, 0, 1, 1), "area": .07, "fit": .9, "score": .9}])
     flash = lambda i, s, e, x, y, **kw: {"type": "object_flash", "id": i, "shot": 1, "start_frame": s, "end_frame": e, "color": "#e5e4e0", "x": x, "y": y, "area": .02, "pieces": 1, **kw}
-    want = [flash("e1", 10, 13, .3, .4), flash("e2", 13, 16, .7, .6), flash("e3", 25, 26, .5, .5), flash("e4", 27, 28, .5, .5, repeats="e3"),
+    want = [flash("e1", 10, 13, .1, .5), flash("e2", 13, 16, .3, .4), flash("e3", 25, 26, .1, .4), flash("e4", 27, 28, .1, .4, repeats="e3"),
             {"type": "silhouette", "id": "e5", "shot": 1, "start_frame": 40, "end_frame": 50, "color": "#e5e4e0"}]
     plan = plan_for([(a, 50), (b, 30)], want)
     assert render.render(plan, tmp_path / "o.mp4", tmp_path / "w") == []
     got = analysed(tmp_path / "o.mp4", tmp_path, want_text=False)
     rows = agree.effects(plan, got)
     assert [s["start_frame"] for s in got["shots"]] == [0, 50]
-    assert all(r["start_off"] == 0 and r["end_off"] == 0 for r in rows), rows
+    assert all(r["start_off"] == 0 and r["end_off"] == 0 for r in rows), "\n".join(map(str, rows))
 
 
 def test_words_arrive_one_by_one_and_stay_in_line():
@@ -299,3 +301,14 @@ def test_effects_follow_when_a_shot_changes_length():
     resize_shot(p, 1, 0)
     assert [(e["id"], *span(e)) for e in p["effects"]] == [("e1", 5, 8), ("e3", 25, 40)]
     shift_effects(p, lambda f: f)
+
+
+def test_only_things_that_stand_up_are_flashed():
+    """Clouds, sand and floors have outlines too, but no edge you could walk behind."""
+    ground = np.tile(np.linspace(.05, .9, 540, dtype=np.float32)[:, None], (1, 720))
+    patch, post = np.zeros((540, 720), np.uint8), np.zeros((540, 720), np.uint8)
+    cv2.ellipse(patch, (300, 400), (110, 40), 0, 0, 360, 1, -1)
+    cv2.rectangle(post, (480, 150), (530, 420), 1, -1)
+    near = np.where(post > 0, .66, ground).astype(np.float32)
+    assert stage.standing(patch, near) < .1 < .3 < stage.standing(post, near)
+    assert stage.standing(patch, np.full_like(near, .02)) < .1

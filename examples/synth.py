@@ -92,6 +92,8 @@ class Scene:
             cy += rng.normal(0, shake) * w / cover
         M = np.float32([[cover, 0, w / 2 - cx * cover], [0, cover, h / 2 - cy * cover]])
         out = cv2.warpAffine(self.im, M, (w, h), flags=cv2.INTER_AREA if cover < 1 else cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        if self.subject is None:  # an empty scene
+            return out
         r = int(.045 * w)
         p = (int(w * (.5 + .22 * np.sin(1.6 * t + self.phase))), int(h * (.62 + .03 * np.cos(2.1 * t))))
         cv2.circle(out, p, r, self.subject, -1, cv2.LINE_AA)

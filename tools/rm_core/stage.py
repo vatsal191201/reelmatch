@@ -150,6 +150,24 @@ def title_colour(wanted, backdrop):
 
 # ---------- things to flash ----------
 
+def standing(part, near):
+    """How sharply a piece's edge drops to what is behind it, 0..1. Trees, rocks and towers stand in front of something;
+    a patch of cloud, wet sand or floor runs on into its surroundings."""
+    k, near = np.ones((3, 3), np.uint8), cv2.resize(near, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+    part = cv2.resize(part, near.shape[::-1], interpolation=cv2.INTER_NEAREST)
+
+    def beside(where):
+        share = cv2.blur(where.astype(np.float32), (11, 11))
+        return cv2.blur(near * where, (11, 11)) / np.maximum(share, 1e-6), share > .08
+    inside, a = beside(cv2.erode(part, k, iterations=2))
+    outside, b = beside(1 - cv2.dilate(part, k, iterations=2))
+    rim = (cv2.dilate(part, k) > cv2.erode(part, k)) & a & b
+    rim[:3] = rim[-3:] = rim[:, :3] = rim[:, -3:] = False
+    if rim.sum() < 8:
+        return 0.0
+    return float(np.percentile(((inside - outside) / (.05 + np.maximum(inside, outside)))[rim], 75))
+
+
 def find_things(frame, sizes, most=8, quick=False):
     """Separate, nameable things in a picture that would flash well, best first: [{points, area, label, x, y, w, h, good}].
 
@@ -193,9 +211,7 @@ def find_things(frame, sizes, most=8, quick=False):
             pale = float(edge[core > 0].min(1).mean())
             if stands_out < 14 or pale > 215:
                 continue
-            # A patch of cloud is as far away as the sky around it. A distant tower still stands in front of its sky.
-            away = float(np.median(near[core > 0]))
-            if away < .16 and away - np.percentile(near[rim > 0], 10) < .02:
+            if standing(big, near) < .17:
                 continue
             found = [o for o in found if (part & o["part"]).sum() <= .35 * min(part.sum(), o["part"].sum())]
             found.append({"points": [[round(group[0][0] / w, 4), round(group[0][1] / h, 4)]], "area": area, "part": part, "big": big, "good0": score * firm,
@@ -382,6 +398,7 @@ def judge(plan, workdir):
         if any(e["type"] == "silhouette" and e["end_frame"] == a for e in effects):
             who = vision.people(stills(trial, i, [0], workdir)[0], .4)
             points += (.6 * who[0]["fit"] - .2 + .1 * (.02 < who[0]["area"] < .3)) if who else -1.0
+            points -= .6 if who and (who[0]["mask"][:3] > .5).any() else 0  # a silhouette without its head is no silhouette
         if title and a <= title["start_frame"] < b:
             fit = fit_title(stills(trial, i, three(shot), workdir), {**title, "text": title["text"] or title["reference_text"]})
             points += .45 * np.clip(fit["points"], -1, 1.2) if fit else -1.0
