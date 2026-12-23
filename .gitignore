@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+# Your media stays on your machine and out of git
+/projects/
+/footage/
+/references/
+/examples/work/
+.claude/settings.local.json

@@ -1,0 +1,36 @@
+[project]
+name = "reelmatch"
+version = "0.1.0"
+description = "Match the edit of a reel you like, using only your own footage. Runs locally inside Claude Code."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "numpy==2.4.4",
+  "opencv-python-headless==4.13.0.92",
+  "pillow==13.0.0",
+  "scenedetect==0.7.4",
+  "librosa==1.1.0",
+  "soundfile==0.14.0",
+  "rapidocr==3.10.1",
+  "onnxruntime==1.32.0",
+  "faster-whisper==1.2.1",
+  "yt-dlp==2026.12.12",
+]
+
+[dependency-groups]
+dev = [
+    "filelock==4.7.0",
+    "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
+]
+
+[tool.uv]
+package = false
+# rapidocr asks for the GUI build of OpenCV; the headless build above provides the same module.
+override-dependencies = ["opencv-python==4.13.0.92; sys_platform == 'never'"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tools", "examples"]
+addopts = "-ra -n 2 --dist loadgroup"
