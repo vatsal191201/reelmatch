@@ -47,6 +47,11 @@ def test_shorter_keeps_rhythm_and_words(small):
     assert do(small, "shorter 2")[0]["duration"] == pytest.approx(2, abs=.25)
 
 
+def test_shorter_spares_the_shot_you_just_chose(small):
+    plan, _ = do(small, "swap 3", "shorter 6.5")
+    assert 3 in [s["ref_shot"] for s in plan["shots"]] and plan["duration"] <= 6.8
+
+
 def test_ripple(small):
     plan, _ = do(small, "drop 2")
     assert total_frames(plan) == 216 and plan["texts"][0]["end_frame"] == 48 and plan["texts"][1]["start_frame"] == 74

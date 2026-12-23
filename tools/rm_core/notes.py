@@ -29,7 +29,8 @@ def number(words, what):
 
 
 def pick_shot(plan, words):
-    n = int(number(words, "Shot"))
+    n = number(words, "Shot")
+    n = int(n) if n == int(n) else 0
     if not 1 <= n <= len(plan["shots"]):
         raise cli.ToolError(f"There is no shot {n}", f"The edit has shots 1 to {len(plan['shots'])}.")
     return n - 1
@@ -75,12 +76,13 @@ def swap(plan, clips, i, opts):
 def cheapest_drops(plan, least, most):
     """Set of middle shots to remove, totalling least..most frames, that costs the edit least.
 
-    Losing a good shot costs its quality; losing one that holds a whole text costs far more.
+    Losing a good shot costs its quality; losing one that holds a whole text costs far more,
+    and so does losing one the user has chosen or adjusted themselves.
     """
     best = {0: (0.0, ())}  # frames removed -> (cost, shots), the usual knapsack table
     for i, s in enumerate(plan["shots"][1:-1], 1):
         silenced = any(t["start_frame"] >= s["start_frame"] and t["end_frame"] <= s["end_frame"] for t in plan["texts"])
-        cost = .3 + ((s.get("clip") or {}).get("quality") or .5) + (3 if silenced else 0)
+        cost = .3 + ((s.get("clip") or {}).get("quality") or .5) + (3 if silenced else 0) + (3 if s.get("touched") else 0)
         length = s["end_frame"] - s["start_frame"]
         for gone, (c, picks) in list(best.items()):
             total = gone + length
@@ -242,5 +244,8 @@ def apply(plan, clips, line):
             raise cli.ToolError(f"Unknown operation {op!r}", HELP)
     except IndexError:
         raise cli.ToolError(f"{line!r} is missing something", HELP)
+    if op in ("swap", "exchange", "length", "zoom", "focus", "speed", "transition"):
+        for w in args[:2 if op == "exchange" else 1]:
+            plan["shots"][pick_shot(plan, w)]["touched"] = True
     refresh_times(plan)
     return said
