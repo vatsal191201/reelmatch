@@ -29,6 +29,6 @@ Say "Installing the Python parts (first time takes a few minutes)"
 uv sync --frozen
 if ($LASTEXITCODE -ne 0) { Stop-Setup "The Python parts did not install. The messages above say why." }
 
-Say "Test render"
+Say "Picture models (260 MB, first time only) and a test render"
 uv run --frozen tools/doctor.py
 exit $LASTEXITCODE

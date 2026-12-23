@@ -41,5 +41,5 @@ command -v uv >/dev/null || stop "uv was installed but cannot be found. Open a n
 say "Installing the Python parts (first time takes a few minutes)"
 uv sync --frozen
 
-say "Test render"
+say "Picture models (260 MB, first time only) and a test render"
 uv run --frozen tools/doctor.py

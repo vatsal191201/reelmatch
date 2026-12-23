@@ -4,7 +4,7 @@ import subprocess
 
 from conftest import ROOT, tool
 
-TOOLS = ["analyze_reference", "index_clips", "assemble", "check", "edit", "talk", "fetch_reference", "doctor"]
+TOOLS = ["analyze_reference", "index_clips", "assemble", "check", "edit", "talk", "fetch_reference", "doctor", "review"]
 
 
 def tracked():
@@ -35,6 +35,15 @@ def test_docs_name_real_tools_and_commands():
         assert (ROOT / "tools" / f"{name}.py").exists(), name
     for name in ("setup", "match", "notes", "talk", "check"):
         assert (ROOT / ".claude" / "commands" / f"{name}.md").exists() and f"/{name}" in text
+
+
+def test_specialists_are_described_and_the_reviewer_stays_outside():
+    agents = {p.stem: p.read_text(encoding="utf-8") for p in (ROOT / ".claude" / "agents").glob("*.md")}
+    assert set(agents) == {"montage-editor", "vlog-editor", "talking-editor", "colourist", "reviewer"}
+    for name, words in agents.items():
+        assert words.startswith(f"---\nname: {name}\ndescription: ")
+    tools = re.search(r"^tools: (.+)$", agents["reviewer"], re.M).group(1)
+    assert tools == "Bash, Read" and "edit_plan" not in (ROOT / "tools" / "review.py").read_text(encoding="utf-8")
 
 
 def test_self_test_render(tmp_path):

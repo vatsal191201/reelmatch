@@ -15,6 +15,9 @@ The user has a note on the current edit: $ARGUMENTS
    | swap the third shot / use the dog clip there | `swap 3` / `swap 3 clip=dog` |
    | make the text bigger | `text t1 size=x1.3`, for every text unless they named one |
    | text lower / yellow / says X | `text t1 y=0.7` / `text t1 color=#ffd400` / `text t1 words="X"` |
+   | other word in the big title / title bigger | `title words="RIVER"` / `title size=x1.2` |
+   | lose the white flashes / that one flash | `effect object_flash off` / `effect e12 off` |
+   | the person is cut off / aim higher | `focus 3 0.5 0.3` |
    | too orange / colours too strong | `grade 0.35` |
    | hold on the last shot longer | `length 7 2.5` |
    | go back / undo | `--undo` on its own |

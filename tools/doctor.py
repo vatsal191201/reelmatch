@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check the installation and prove it with a five-second test render."""
+"""Fetch the picture models, check the installation and prove it with a five-second test render."""
 import platform
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-from rm_core import cli, media, render, text
+from rm_core import cli, media, render, text, vision
 from rm_core.plan import refresh_times
 
 
@@ -33,6 +33,18 @@ def self_test(folder):
     return {"render": "1080x1920, 150 frames, no audio", "seconds_taken": round(took, 1)}
 
 
+def picture_test():
+    """Every model must load and give an answer of the right kind."""
+    import numpy as np
+    picture = np.full((270, 480, 3), 120, np.uint8)
+    picture[80:200, 180:300] = (30, 60, 200)
+    vision.detect(picture)
+    mask = vision.Outliner(picture).at([[(240, 140, 1)]])
+    if not mask or vision.depth(picture).shape != (270, 480) or vision.describe([picture]).shape[0] != 1 or not len(vision.words("a red box")):
+        raise cli.ToolError("The picture models did not answer as expected", "Delete the models folder and run /setup again.")
+    vision.release()
+
+
 def run():
     ap = cli.Parser(description=__doc__)
     ap.add_argument("--quick", action="store_true", help="check the parts, skip the render")
@@ -49,8 +61,10 @@ def run():
     for name in text.FONTS:
         text.load_font(name, 20)
     text._engine()
+    models = vision.fetch_all()
+    picture_test()
     result = {"system": f"{platform.system()} {platform.machine()}", "python": sys.version.split()[0], "ffmpeg": version,
-              "opencv": cv2.__version__, "librosa": librosa.__version__, "scenedetect": scenedetect.__version__}
+              "opencv": cv2.__version__, "librosa": librosa.__version__, "scenedetect": scenedetect.__version__, "models": models}
     if not a.quick:
         with tempfile.TemporaryDirectory(prefix="reelmatch-") as d:
             result["self_test"] = self_test(Path(d))

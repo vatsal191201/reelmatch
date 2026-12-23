@@ -1,7 +1,7 @@
 # ReelMatch
 
-Show it a reel whose edit you like. Give it a folder of your own clips. Get back a vertical video with the same cuts, pacing,
-text style and look, made only from your footage.
+Show it a reel whose edit you like. Give it a folder of your own clips. Get back a video with the same cuts, pacing,
+text style, effects and look, made only from your footage.
 
 ReelMatch is a folder you open in [Claude Code](https://claude.com/claude-code) or the Claude desktop app. Claude is the editor: it runs the
 tools here, looks at the result next to the reference, fixes what is off, and takes your notes in plain English.
@@ -12,13 +12,13 @@ tools here, looks at the result next to the reference, fixes what is off, and ta
 
 ## Install
 
-You need a Claude plan that includes Claude Code, and about 2 GB of free disk space.
+You need a Claude plan that includes Claude Code, and about 2.5 GB of free disk space and 8 GB of memory.
 
 1. Download this folder (green **Code** button, **Download ZIP**, unzip) or `git clone` it.
 2. Open the folder in Claude Code or in the Code tab of the Claude desktop app.
 3. Type `/setup`.
 
-Setup installs ffmpeg and a private Python environment, then renders a five-second test video to prove it all works. Allow about ten
+Setup installs ffmpeg, a private Python environment and four small picture models (260 MB), then renders a five-second test video to prove it all works. Allow ten to fifteen
 minutes, depending on your connection. It is safe to run again. On a Mac without Homebrew, or on Linux where installing needs your password, it stops and tells you the one line to paste.
 
 ## Make a reel in three steps
@@ -28,7 +28,7 @@ minutes, depending on your connection. It is safe to run again. On a Mac without
 3. **Give notes.** "Shorter." "Swap the third shot." "Make the text bigger." "Go back to the one before." Each change is a new
    version and none are thrown away.
 
-The finished video is `projects/<name>/edits/v<number>/reel.mp4`: 1080x1920, **with no music**. Add a trending sound in the app when you post, and
+The finished video is `projects/<name>/edits/v<number>/reel.mp4`, in the reference's own shape or 1080x1920 if you ask, **with no music**. Add a trending sound in the app when you post, and
 line its beat up with the first cut. You can ask to keep the sound from your clips.
 
 ### Talking to camera
@@ -46,15 +46,24 @@ again"s, keeps the best take of your best lines, and can burn in captions.
 | `/talk` | cut a talking video to length |
 | `/check` | compare the edit with the reference again |
 
+Behind the commands are specialists: an editor each for short montages, vlogs and talking videos, a colourist, and a reviewer who is shown only the
+reference and the finished video, so it cannot be talked into liking the edit.
+
 ## What it copies
 
 - **Cuts**, to the frame, at the reference's frame rate. If a cut is one frame away from the music's beat, it moves onto the beat.
 - **Transitions:** hard cut, dissolve, whip blur, white flash, punch-in zoom, fade through black.
-- **Text:** when it appears and leaves, position, size, colour, background plate, and the closest of four bundled fonts. The words are yours.
+- **Text:** when it appears and leaves, position, size, colour, background plate, and the closest of eight bundled fonts. The words are yours.
+- **Effects**, placed on things in *your* footage:
+  - a big title set inside the scene, behind people and whatever else stands in front of it
+  - objects that flash to a flat colour, with the fill stuck to the object as the camera moves
+  - letters of the title flashing one by one
+  - the silhouette of the next shot's person, where they are about to stand
+  - rapid bursts, grids of moments, captions that arrive word by word, black and white turning to colour, negatives, light leaks
 - **Movement:** shots are chosen to suit the reference's pans and energy, and slow zooms are added where it has them.
 - **Look:** each clip is colour-matched toward the reference, so mixed cameras sit together.
 
-From your folder it picks sharp, steady, well-lit moments and avoids repeats. Phone, drone and camera files can be mixed: any frame rate,
+From your folder it picks sharp, steady, well-lit moments that belong to the same story, runs the day forwards, and avoids repeats. Phone, drone and camera files can be mixed: any frame rate,
 size or rotation, including HDR phone video.
 
 ## Privacy
@@ -62,26 +71,35 @@ size or rotation, including HDR phone video.
 - **Your video files stay on your computer.** Analysis, speech recognition and rendering all run there. ReelMatch has no server, account or tracking.
 - **Claude does see some of it.** To judge an edit, Claude opens small still images from your clips and the reference, and reads the transcript of a
   talking video. Those go to Anthropic as part of your chat, under your Claude plan's terms, like any picture you attach.
-- **Downloads:** setup fetches ffmpeg and Python packages. The first `/talk` fetches a speech model (about 500 MB). After that the tools work offline.
+- **Downloads:** setup fetches ffmpeg and Python packages. The picture models come from Hugging Face and GitHub and run on your computer. The first `/talk` fetches a speech model (about 500 MB). After that the tools work offline.
 - **Links:** a reference link is downloaded only when you give one, and only to analyse it. The download is deleted straight after analysis. A small
   silent working copy stays for the side-by-side check, and Claude deletes that, and the comparison images, once you are happy with the edit.
 
 Copy the edit, not the creator's work: ReelMatch never puts the reference's pictures, words or music into your video. Respect the terms of the site a link comes from.
 
+## What works only partly
+
+- **Flashes** look for things with a clear edge that stand in front of something: trees, rocks, towers, boats. Footage without such things gets fewer flashes,
+  and it says so. In a reference, a flash on something moving fast, or a very small one, can be missed.
+- **Titles** go behind what is nearer the camera. Fine hair and thin railings are approximate.
+- **Word-by-word captions:** in a hard test (a lyric video) it caught about two words in three. Mixed fonts within a line are matched loosely. Claude fills gaps by eye.
+- **Grids** are found and refilled, but a silhouette or effect laid over a grid can be missed.
+- **Light leaks** were only ever tested on painted video.
+
 ## What it can't do
 
-- Motion graphics, animated or word-by-word styled text, masks, split screens, stickers, speed ramps, 3D or tracked effects. You get the closest simple version.
+- Mosaics that break a picture into pieces, stickers, speed ramps, 3D, and effects that follow a moving body part. You get the closest simple version.
 - Emoji in on-screen text, and scripts outside Latin and Devanagari: the bundled fonts do not have them.
 - Music. It never adds or copies any.
 - Reading minds from pixels. It measures sharpness, light and steadiness. Claude looks at stills, not at the moving video, so watch the edit before posting.
 - Unusual reels may need a correction. Slow dissolves between moving shots, and cuts between nearly identical shots, can be missed; text on busy pictures can be
   misread. Claude checks for this by eye, and you can tell it what it got wrong.
-- Shaky footage is avoided, not stabilised. Wide clips are cropped to vertical, and centred on the largest face if there is one.
+- Shaky footage is avoided, not stabilised. Wide clips are cropped to fit, and centred on the largest face or person if there is one.
 - Links to private or login-only posts often fail. Save or screen-record the reel and use the file.
 - Very fast songs (above about 170 BPM) are counted at half speed. Cut times are unaffected.
 - Photos are ignored; it only uses video.
 
-A render takes roughly two to four times the video's length on a small two-core machine, and less on a recent laptop.
+@@SPEED@@
 
 ## Under the hood
 
@@ -99,10 +117,22 @@ uv run tools/edit.py --project demo --undo
 
 `check` does not trust the plan. It finds the cuts and reads the text again from the finished video and reports how many frames each one is off.
 
-Tests use only synthetic video with known cut times, tempo and text: `uv run pytest`.
+`review.py` goes further: it is given two video files, never the plan, and fails an edit whose story jumps about, that holds a shot from another film, or that
+covers a head with words.
+
+Tests use only synthetic video with known cuts, tempo, text and effects: `uv run pytest`. One of them measures memory.
 
 Built on [ffmpeg](https://ffmpeg.org), [PySceneDetect](https://www.scenedetect.com), [librosa](https://librosa.org), [OpenCV](https://opencv.org),
 [RapidOCR](https://github.com/RapidAI/RapidOCR), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+
+The picture models are downloaded by setup and checked against known fingerprints; none are in this repository.
+
+| Model | Used for | Licence | Size |
+|---|---|---|---|
+| [MobileSAM](https://github.com/ChaoningZhang/MobileSAM) ([ONNX by Acly](https://huggingface.co/Acly/MobileSAM)) | outlines of things and people | MIT | 45 MB |
+| [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2) | what is in front of what | Apache-2.0 | 27 MB |
+| [YOLOX-S](https://github.com/Megvii-BaseDetection/YOLOX) | finding people | Apache-2.0 | 36 MB |
+| [CLIP ViT-B/32](https://github.com/openai/CLIP) ([ONNX by Xenova](https://huggingface.co/Xenova/clip-vit-base-patch32)) | what a shot is about | MIT | 156 MB |
 
 ## Licence
 
