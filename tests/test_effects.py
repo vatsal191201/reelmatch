@@ -350,3 +350,13 @@ def test_thin_handwriting_by_the_title_is_read():
     found = captions._look_closer(frames, title)
     assert found and "days" in found[0]["reference_text"] and abs(found[0]["y"] - .27) < .025
     assert not captions._look_closer([frames[-1]] * 60, title)  # there before the title came: not part of it
+
+
+def test_people_are_never_flashed(city, monkeypatch):
+    """Not even someone the detector is unsure about, such as a figure against the sun."""
+    frame = cv2.resize(Scene("city", "day", 7, (2000, 1500)).frame(0, 1440, 1080), (720, 540))
+    things = stage.find_things(frame, [.02] * 3)
+    t = max(things, key=lambda t: t["area"])
+    box = ((t["x"] - t["w"] / 2) * 720, (t["y"] - t["h"] / 2) * 540, (t["x"] + t["w"] / 2) * 720, (t["y"] + t["h"] / 2) * 540)
+    monkeypatch.setattr(vision, "detect", lambda f, floor=.35: [{"kind": "person", "score": .2, "box": box}] if floor <= .2 else [])
+    assert all(np.hypot(o["x"] - t["x"], o["y"] - t["y"]) > .02 for o in stage.find_things(frame, [.02] * 3))

@@ -182,8 +182,9 @@ def find_things(frame, sizes, most=8, quick=False):
     """
     h, w = frame.shape[:2]
     outline = vision.Outliner(frame)
-    boxes = [d for d in vision.detect(frame, .4)]
-    folk = [d["box"] for d in boxes if d["kind"] == "person"]
+    boxes = vision.detect(frame, .12)
+    folk = [d["box"] for d in boxes if d["kind"] == "person"]  # even a doubtful person is never flashed
+    boxes = [d for d in boxes if d["score"] >= .4]
     cols, rows = (6, 5) if quick else (9, 7)
     spots = [[(w * (i + .5) / cols, h * (j + .5) / rows, 1)] for j in range(rows) for i in range(cols)]
     spots += [[((b["box"][0] + b["box"][2]) / 2, (b["box"][1] + b["box"][3]) / 2, 1)] for b in boxes if b["kind"] != "person"]
@@ -235,7 +236,7 @@ def find_things(frame, sizes, most=8, quick=False):
         crops.append(crop)
     out = []
     for o, (label, belief) in zip(found, vision.name(vision.describe(crops), THINGS + SCENERY)):
-        if label in SCENERY and belief > .4:
+        if label in SCENERY and (belief > .4 or label in ("person", "hand")):
             continue
         o["label"], o["good"] = label if label in THINGS else "shape", o["good"] + (.35 * belief if label in THINGS else -.3)
         out.append({k: v for k, v in o.items() if k not in ("part", "big", "good0")})
