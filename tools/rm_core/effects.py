@@ -66,6 +66,11 @@ def _switches(frames, lit, t, back, least):
         same = np.abs(crop.astype(np.int16) - colour).max(2) <= 7
         if same[core].mean() < .85:
             continue
+        # Backdrop uncovered by something moving off it has the colour of what is around it.
+        shape = blob.astype(np.uint8)
+        ring = (cv2.dilate(shape, np.ones((15, 15), np.uint8)) > 0) & (cv2.dilate(shape, np.ones((7, 7), np.uint8)) == 0)
+        if ring.any() and (np.abs(crop[ring].astype(np.int16) - colour).max(1) <= 4).mean() > .6:
+            continue
         # A real fill arrives whole. The leading edge of a passing white van does not.
         near = inside[part] & same
         pieces = cv2.connectedComponents(near.astype(np.uint8))[1]

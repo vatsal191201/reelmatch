@@ -461,7 +461,7 @@ class Stage:
         m = round(.02 * self.W)
         slack = round(max([abs(v) for v in t.get("path", [])] or [0]) * self.H) if t.get("entrance") != "none" else 0
         if t.get("anchor", {}).get("to") == "scene":
-            m = round(.12 * self.W)
+            m = max(self.W, self.H)  # it may travel anywhere
         self.box = [max(0, x0 - m), max(0, y0 - m - slack), min(self.W, x1 + m), min(self.H, y1 + m + slack)]
         self.front = Front(t["cut"], self.box) if t.get("cut") is not None and t.get("behind", True) else None
         self.camera = None
@@ -506,7 +506,8 @@ class Stage:
         x0, y0, x1, y1 = self.box
         if self.camera is None:
             back = np.zeros((self.H, self.W), np.float32)
-            back[max(0, y0 - self.H // 5):y1 + self.H // 5] = 1
+            tops, bottoms = [y for _, _, y in self.glyphs], [y + g.shape[0] for g, _, y in self.glyphs]
+            back[max(0, min(tops) - self.H // 5):max(bottoms) + self.H // 5] = 1
             if self.front:
                 full = cv2.resize(self.front.mask, (self.W, self.H))
                 back *= full < .3

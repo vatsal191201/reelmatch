@@ -51,30 +51,35 @@ class Follower:
         """Transform (2x3, in the frame's own pixels) from the first frame to this one."""
         now = self._grey(frame)
         if len(self.points) >= 4:
-            p = self.points
-            start = p @ self.last[:, :2].T + self.last[:, 2]
-            opt = dict(winSize=(21, 21), maxLevel=3, criteria=(3, 40, .003), flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
-            q, ok, _ = cv2.calcOpticalFlowPyrLK(self.first, now, p[:, None], start[:, None].astype(np.float32).copy(), **opt)
-            r, ok2, _ = cv2.calcOpticalFlowPyrLK(now, self.first, q, p[:, None].copy(), **opt)
-            good = (ok.ravel() == 1) & (ok2.ravel() == 1) & (np.linalg.norm(r[:, 0] - p, axis=1) < .7)
-            found = self._fit(p[good], q[:, 0][good])
-            self.sure = found is not None
-            if found is not None:
+            # Turn and scale the first frame the way the thing had turned by the last one, and look only for what changed since.
+            # Two passes: the second starts so close that the patches line up even on a fast turn.
+            for _ in range(2):
+                p = self.points @ self.last[:, :2].T + self.last[:, 2]
+                guess = cv2.warpAffine(self.first, self.last, self.first.shape[::-1], flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                opt = dict(winSize=(21, 21), maxLevel=3, criteria=(3, 40, .003))
+                p32 = p[:, None].astype(np.float32)
+                q, ok, _ = cv2.calcOpticalFlowPyrLK(guess, now, p32, None, **opt)
+                r, ok2, _ = cv2.calcOpticalFlowPyrLK(now, guess, q, None, **opt)
+                good = (ok.ravel() == 1) & (ok2.ravel() == 1) & (np.linalg.norm(r[:, 0] - p, axis=1) < .7)
+                found = self._fit(self.points[good], q[:, 0][good], p[good])
+                self.sure = found is not None
+                if found is None:
+                    break
                 self.last = np.float32(found)
         M = self.last.copy()
         M[:, 2] /= self.k
         return M
 
-    def _fit(self, p, q):
+    def _fit(self, p, q, before):
         if len(p) < 4:
             return None
         M, inl = cv2.estimateAffinePartial2D(p, q, method=cv2.RANSAC, ransacReprojThreshold=1.0, maxIters=1000, confidence=.995, refineIters=20)
         if M is not None and len(p) >= 8 and inl.sum() >= max(6, .4 * len(p)) and .4 < np.hypot(M[0, 0], M[1, 0]) < 2.5:
             return M
-        d = np.median(q - p, 0)  # too few points for size and turn: slide only
-        if (np.linalg.norm(q - p - d, axis=1) < 1.5).mean() < .5:
+        d = np.median(q - before, 0)  # too few points for size and turn: keep those and slide
+        if (np.linalg.norm(q - before - d, axis=1) < 1.5).mean() < .5:
             return None
-        return np.float32([[1, 0, d[0]], [0, 1, d[1]]])
+        return self.last + np.float32([[0, 0, d[0]], [0, 0, d[1]]])
 
 
 def carry(mask, M, size=None):
