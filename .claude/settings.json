@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv run tools/*)",
+      "Bash(./setup.sh)",
+      "Bash(powershell -ExecutionPolicy Bypass -File setup.ps1)"
+    ]
+  }
+}
