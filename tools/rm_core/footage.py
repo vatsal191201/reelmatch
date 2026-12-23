@@ -298,7 +298,8 @@ def fill(plan, clips, topic=None, judge=None):
             raise media.ToolError(f"No clip can fill shot {plan['shots'][i]['id']}", "Add more or longer clips.")
         pick = found[0]
         if judge and i in busy:
-            close = [o for o in found if o["score"] > pick["score"] - .5]
+            first = i == 0 or any(e["type"] == "silhouette" and e["end_frame"] == plan["shots"][i]["start_frame"] for e in plan["effects"])
+            close = [o for o in found[:5 if first else 3] if o["score"] > pick["score"] - .5]
             pick = max(close, key=lambda o: o["score"] + judge(i, o)) if len(close) > 1 else pick
         place(plan["shots"][i], pick)
         if pick["speed"] < 1:

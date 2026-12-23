@@ -13,8 +13,8 @@ from . import stick, text, vision
 from .plan import fps_of
 
 THINGS = ["tree", "palm tree", "rock", "boat", "building", "window", "tower", "lamp post", "bridge", "fence", "car", "bicycle", "sign", "door", "chair", "table", "umbrella",
-          "plant", "flower", "food", "plate", "cup", "bag", "hat", "surfboard", "wheel", "machine", "mountain", "cloud", "statue", "animal", "roof"]
-SCENERY = ["person", "sky", "sea water", "sand", "road", "grass", "wall", "shadow", "reflection of light"]  # never flashed: people have the silhouette, the rest has no shape
+          "plant", "flower", "food", "plate", "cup", "bag", "hat", "surfboard", "wheel", "machine", "mountain", "statue", "animal", "roof"]
+SCENERY = ["person", "hand", "sky", "cloud", "sea water", "sand", "road", "grass", "wall", "shadow", "reflection of light"]  # never flashed: people have the silhouette, the rest has no shape
 
 
 def bgr(colour):
@@ -150,13 +150,17 @@ def title_colour(wanted, backdrop):
 
 # ---------- things to flash ----------
 
-def find_things(frame, sizes, most=8):
-    """Separate, nameable things in a picture that would flash well, best first: [{points, area, label, x, y, w, h, good}]."""
+def find_things(frame, sizes, most=8, quick=False):
+    """Separate, nameable things in a picture that would flash well, best first: [{points, area, label, x, y, w, h, good}].
+
+    `quick` asks about fewer places and does not name what it finds, which is enough to compare pictures.
+    """
     h, w = frame.shape[:2]
     outline = vision.Outliner(frame)
     boxes = [d for d in vision.detect(frame, .4)]
     folk = [d["box"] for d in boxes if d["kind"] == "person"]
-    spots = [[(w * (i + .5) / 9, h * (j + .5) / 7, 1)] for j in range(7) for i in range(9)]
+    cols, rows = (6, 5) if quick else (9, 7)
+    spots = [[(w * (i + .5) / cols, h * (j + .5) / rows, 1)] for j in range(rows) for i in range(cols)]
     spots += [[((b["box"][0] + b["box"][2]) / 2, (b["box"][1] + b["box"][3]) / 2, 1)] for b in boxes if b["kind"] != "person"]
     typical = float(np.exp(np.mean(np.log(np.clip(sizes, 1e-3, .2)))))
     found = []
@@ -192,8 +196,8 @@ def find_things(frame, sizes, most=8):
             found.append({"points": [[round(group[0][0] / w, 4), round(group[0][1] / h, 4)]], "area": area, "part": part, "big": big, "good0": score * firm,
                           "x": float((xs[0] + xs[-1] + 1) / 2 / W), "y": float((ys[0] + ys[-1] + 1) / 2 / H), "w": float((xs[-1] - xs[0] + 1) / W), "h": float((ys[-1] - ys[0] + 1) / H),
                           "good": score * firm + .25 * min(1, stands_out / 60) - .12 * abs(math.log(area / typical)) - .1 * sides + .15 * min(1, solid / .5)})
-    if not found:
-        return []
+    if quick or not found:
+        return found
     crops = []
     for o in found:
         x0, x1, y0, y1 = (o["x"] - o["w"] * .8) * w, (o["x"] + o["w"] * .8) * w, (o["y"] - o["h"] * .8) * h, (o["y"] + o["h"] * .8) * h
@@ -216,7 +220,7 @@ def thing_mask(outline, thing, picture):
     trio = outline.at([[(x * w, y * h, 1) for x, y in thing["points"]]])[0]
     share = lambda low: (low[:round(256 * outline.size[1] / 1024), :round(256 * outline.size[0] / 1024)] > 0).mean()
     low = min(trio, key=lambda t: abs(math.log(max(share(t[2]), 1e-5) / thing["area"])))[2]
-    return stick.soften(outline.full(low), picture)
+    return stick.soften(outline.full(low), picture, middle=.3)
 
 
 def runs(effects):
@@ -379,7 +383,7 @@ def judge(plan, workdir):
         mine = [r for r in runs(effects) if a <= r[0]["start_frame"] < b]
         if mine:
             run = max(mine, key=len)
-            things = find_things(stills(trial, i, [run[0]["start_frame"] - a], workdir)[0], [e["area"] for e in run], len(run))
+            things = find_things(stills(trial, i, [run[0]["start_frame"] - a], workdir)[0], [e["area"] for e in run], quick=True)
             different = min(4, sum(not e.get("repeats") for e in run))
             points += .4 * min(1, len(things) / different) + .15 * (np.mean([t["good"] for t in things]) - 1 if things else 0)
         return float(points)
@@ -424,7 +428,7 @@ class Stage:
         """`first_frame_of(i)` returns the finished first frame of shot i, for the silhouettes."""
         self.plan, self.first_frame_of = plan, first_frame_of
         self.W, self.H, self.fps = plan["output"]["width"], plan["output"]["height"], float(fps_of(plan))
-        effects = plan.get("effects", [])
+        effects = [e for e in plan.get("effects", []) if not e.get("off")]
         self.title = next((e for e in effects if e["type"] == "title" and e["text"].strip() and "cut" in e), None)
         self.letter_flashes = [e for e in effects if e["type"] == "letter_flash"]
         self.flashes = [e for e in effects if e["type"] == "object_flash" and e.get("targets")]
@@ -567,7 +571,7 @@ class Stage:
             first = self.first_frame_of(shot_at(self.plan, e["end_frame"]))
             who = vision.people(first, .4)
             who = [p for p in who if p["area"] > .3 * who[0]["area"]]
-            self.kept = {e["end_frame"]: stick.soften(np.max([p["mask"] for p in who], 0), first) if who else np.zeros((self.H, self.W), np.float32)}
+            self.kept = {e["end_frame"]: stick.soften(np.max([p["mask"] for p in who], 0), first, middle=.38) if who else np.zeros((self.H, self.W), np.float32)}
         return self.kept[e["end_frame"]]
 
     def _grid(self, n, e):

@@ -157,6 +157,22 @@ def renumber(plan):
     return plan
 
 
+def shift_effects(plan, move):
+    """Move every frame number inside the effects; what no longer lasts a frame is removed."""
+    keep = []
+    for e in plan.get("effects", []):
+        for part in (e, e.get("subline") or {}, *e.get("tiles", []), *e.get("words", [])):
+            for key in ("start_frame", "end_frame", "peak_frame", "seen_at", "letters_from", "letters_to"):
+                if part.get(key) is not None:
+                    part[key] = move(part[key])
+        if "words" in e:
+            e["words"] = [w for w in e["words"] if w["end_frame"] > w["start_frame"]]
+        if e["end_frame"] > e["start_frame"]:
+            keep.append(e)
+    if "effects" in plan:
+        plan["effects"] = keep
+
+
 def resize_shot(plan, index, frames):
     """Change one shot's length (0 removes it); later shots and texts ripple."""
     shots = plan["shots"]
@@ -170,6 +186,7 @@ def resize_shot(plan, index, frames):
         return min(f, end)
     for t in plan["texts"]:
         t["start_frame"], t["end_frame"] = move(t["start_frame"]), move(t["end_frame"])
+    shift_effects(plan, move)
     lost = [t["id"] for t in plan["texts"] if t["end_frame"] <= t["start_frame"]]
     plan["texts"] = [t for t in plan["texts"] if t["end_frame"] > t["start_frame"]]
     shots[index]["end_frame"] = end

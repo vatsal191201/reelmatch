@@ -5,7 +5,7 @@ import shutil
 import cv2
 import numpy as np
 
-from rm_core import cli, detect, media, text
+from rm_core import cli, detect, effects, media, text
 from rm_core.plan import Project, fps_of, load_plan, total_frames, write_json
 
 
@@ -29,7 +29,10 @@ def side_by_side(plan, pattern, proxy, video, out):
     """Write the paired video and contact sheet; both sides show matching moments."""
     fps, n = fps_of(plan), total_frames(plan)
     ri = media.probe(proxy)
-    w, h = 360, 640
+    size = lambda i: (lambda k: (media.even(i["width"] * k), media.even(i["height"] * k)))(min(480 / i["width"], 640 / i["height"]))
+    (w, h), (rw0, rh0) = size(plan["output"]), size(ri)
+    w, h = max(w, rw0), max(h, rh0)  # each side keeps its own shape
+    ow, oh = size(plan["output"])
     k = min(w / ri["width"], h / ri["height"])
     rw, rh = media.even(ri["width"] * k), media.even(ri["height"] * k)
     ref = []  # JPEG keeps a minute of reference in little memory, and shots may be out of order
@@ -42,7 +45,7 @@ def side_by_side(plan, pattern, proxy, video, out):
     cells = {}
     path = out / "side_by_side.mp4"
     with media.Writer(path, 2 * w + 8, h + 36, fps, draft=True) as sink:
-        for i, ours in enumerate(media.read_frames(media.probe(video), w, h, fps)):
+        for i, ours in enumerate(media.read_frames(media.probe(video), ow, oh, fps)):
             if i >= n:
                 break
             r = reference_frame(plan, pattern, i)
@@ -52,7 +55,9 @@ def side_by_side(plan, pattern, proxy, video, out):
                 y, x = (h - rh) // 2, (w - rw) // 2
                 left[y:y + rh, x:x + rw] = p
             canvas = np.full((h + 36, 2 * w + 8, 3), 24, np.uint8)
-            canvas[36:, :w], canvas[36:, w + 8:] = left, ours
+            canvas[36:, :w] = left
+            y, x = 36 + (h - oh) // 2, w + 8 + (w - ow) // 2
+            canvas[y:y + oh, x:x + ow] = ours
             shot = next(s for s in plan["shots"] if s["start_frame"] <= i < s["end_frame"])
             put(canvas, "REFERENCE", 8, 24)
             put(canvas, f"OURS  shot {shot['id']}  {i / float(fps):.2f}s", w + 16, 24)
@@ -94,11 +99,12 @@ def compare(plan, pattern, video, want_text=True, work=None):
     if info["has_audio"] != (out["audio"] == "clips"):
         problems.append("Audio track present" if info["has_audio"] else "Clip sound is missing")
     small = work / "ours_proxy.mp4"
-    media.make_proxy(info, small)
+    media.make_proxy(info, small, media.even(540 * info["width"] / min(info["width"], info["height"])))
     sig = detect.scan(media.probe(small))
     if abs(sig["frames"] - total_frames(plan)) > 0:
         problems.append(f"Video has {sig['frames']} frames, the plan has {total_frames(plan)}")
-    seen = [m["frame"] for m in detect.find_transitions(small, sig)]
+    frames = text.Frames(media.probe(small))
+    seen = [m["frame"] for m in detect.find_transitions(small, sig, lambda c: effects.not_a_cut(frames, c))]
     planned = [s["start_frame"] for s in plan["shots"][1:]]
     pairs, extra = match_cuts(planned, seen, max(3, round(fps * .15)))
     by_ref = {s["id"]: s for s in pattern["shots"]}
@@ -115,6 +121,8 @@ def compare(plan, pattern, video, want_text=True, work=None):
             notes.append(f"The cut into shot {s['id']} is hard to see: the two clips look alike there. Consider swapping one.")
         elif abs(m - c) > 1:
             problems.append(f"The cut into shot {s['id']} landed {m - c:+d} frames from the plan")
+    grids = [e for e in plan.get("effects", []) if e["type"] == "grid"]
+    extra = [e for e in extra if not any(g["start_frame"] <= e <= g["end_frame"] for g in grids)]  # tiles arriving
     for e in extra:
         notes.append(f"Something jumps at {e / fps:.2f}s that is not one of our cuts. Look at it.")
     off = [abs(c["frames_off_reference"]) for c in cuts if "frames_off_reference" in c]
@@ -127,7 +135,7 @@ def compare(plan, pattern, video, want_text=True, work=None):
         problems.append(f"Black frames at {np.flatnonzero((luma < 6) & ~allowed)[0] / fps:.2f}s")
     texts = []
     if want_text and plan["texts"]:
-        found = text.find_texts(media.probe(small), planned)
+        found = text.find_texts(media.probe(small), planned, frames=frames)
         for t in plan["texts"]:
             if not t["text"].strip():
                 problems.append(f"Text {t['id']} has no words yet")

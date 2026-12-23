@@ -1,7 +1,7 @@
 """Edit operations behind plain-English notes. Each one changes a plan in place."""
 import shlex
 
-from . import cli, footage
+from . import cli, footage, media, text
 from .plan import fps_of, refresh_times, resize_shot, total_frames, TRANSITIONS
 from .text import FONTS
 
@@ -13,9 +13,12 @@ shorter SECONDS|PERCENT%          cut the whole edit down to SECONDS, or by PERC
 text ID [words=".."] [size=x1.3] [x= y= color= box=COLOUR|none font=bold|medium|condensed|serif start= end= fade= outline=yes|no]
 add-text words=".." start= end= [y=0.3] [size=0.045] ...
 remove-text ID
+title [words=".."] [subline=".."] [size=x1.2] [x= y= color= font=heavy|condensed|bold|grotesk|serif anchor=screen|scene behind=yes|no]
+captions "your sentence"          words for captions that arrive one by one
+effect ID|TYPE off|on             leave out one effect, or a kind: object_flash, letter_flash, silhouette, grid, negative, bw_to_colour, light_leak
 transition N TYPE                 cut, dissolve, whip, flash, zoom, fade_black
 zoom N FROM TO                    e.g. zoom 2 1.0 1.15
-focus N X Y                       which part of a wide clip to keep, 0..1
+focus N X Y [CLOSER]              which part of a clip to keep, 0..1; moves in a little where the frame has no room
 speed N FACTOR                    0.5 is half speed
 grade STRENGTH [N]                colour match 0..1, for everything or one shot
 sound none|clips"""
@@ -146,6 +149,52 @@ def style(plan, t, opts):
             raise cli.ToolError(f"Text has no setting {key!r}")
 
 
+def refocus(plan, shot, x, y, closer=None):
+    """Aim a shot at a point of its clip. A wide clip in an upright frame uses its full height, so aiming higher or lower needs a closer crop."""
+    c, out = shot["clip"], plan["output"]
+    info = media.probe(c["path"])
+    k = max(out["width"] / info["width"], out["height"] / info["height"])
+    seen = out["width"] / (info["width"] * k), out["height"] / (info["height"] * k)  # share of the clip in view, across and down
+    tight = max(1.0, closer or 1.0)
+    if closer is None:
+        for part, want in zip(seen, (x, y)):
+            need = min(want, 1 - want) * 2  # the largest view that can be centred on the point
+            if part > need and abs(want - .5) > .02:
+                tight = max(tight, min(1.35, part / max(need, .01)))
+    c.update(focus_x=x, focus_y=y, crop=round(tight, 3))
+    return tight
+
+
+def set_title(plan, opts):
+    t = next((e for e in plan.get("effects", []) if e["type"] == "title"), None)
+    if t is None:
+        raise cli.ToolError("This edit has no title inside the scene", "Use add-text for words on top of the picture.")
+    for key, v in opts.items():
+        if key == "words":
+            t["text"] = v
+        elif key == "subline":
+            if not t.get("subline"):
+                raise cli.ToolError("The reference has no small line by its title")
+            t["subline"]["text"] = v
+        elif key == "size":
+            t["size_x"] = round(min(3, max(.3, t.get("size_x", 1) * number(v[1:], "size") if v.startswith("x") else number(v, "size"))), 3)
+        elif key in ("x", "y"):
+            t["moved"] = {**(t.get("moved") or {"x": t["x"], "y": t["y"]}), key: min(1.0, max(0.0, number(v, key)))}
+        elif key == "color":
+            style(plan, {}, {"color": v})
+            t.setdefault("asked", {k: t[k] for k in ("x", "y", "h", "color")})["color"] = v
+            t.pop("made_for", None)
+        elif key == "font":
+            style(plan, {}, {"font": v})
+            t["font"] = v
+        elif key == "anchor" and v in ("screen", "scene"):
+            t["anchor"] = {**t.get("anchor", {}), "to": v}
+        elif key == "behind":
+            t["behind"] = v.lower() in ("yes", "true", "1", "on")
+        else:
+            raise cli.ToolError(f"The title has no setting {key}={v}")
+
+
 def apply(plan, clips, line):
     """Run one operation line; returns a sentence saying what changed."""
     try:
@@ -192,11 +241,35 @@ def apply(plan, clips, line):
             if t is None:
                 raise cli.ToolError(f"There is no text {args[0]!r}", f"Texts: {[t['id'] for t in plan['texts']]}")
             if op == "text":
+                before, out = t["size"], plan["output"]
                 style(plan, t, opts)
                 said = f"text {t['id']}: " + ", ".join(opts)
+                if t["size"] > before and t["text"].strip():
+                    fits = text.keep_lines(t, before, out["width"], out["height"])
+                    if fits < t["size"]:
+                        said += f" (only {fits / before:.2f}x: any bigger and the words would break onto another line; shorten them or use \\n to go bigger)"
+                        t["size"] = fits
             else:
                 plan["texts"].remove(t)
                 said = f"removed text {t['id']}"
+        elif op == "title":
+            set_title(plan, opts)
+            said = "title: " + ", ".join(opts)
+        elif op == "captions":
+            e = next((e for e in plan.get("effects", []) if e["type"] == "word_captions"), None)
+            if e is None:
+                raise cli.ToolError("This edit has no word-by-word captions")
+            words = " ".join(args).split()
+            for k, slot in enumerate(e["words"]):
+                slot["text"] = words[k] if k < len(words) else ""
+            said = f"captions: {min(len(words), len(e['words']))} of {len(words)} words fit"
+        elif op == "effect":
+            hit = [e for e in plan.get("effects", []) if args[0] in (e["id"], e["type"])]
+            if not hit or args[1] not in ("on", "off"):
+                raise cli.ToolError(f"No effect {args[0]!r}" if not hit else "Say on or off", "Effects: " + ", ".join(f"{e['id']} ({e['type']})" for e in plan.get("effects", [])))
+            for e in hit:
+                e["off"] = args[1] == "off"
+            said = f"{args[0]} {args[1]}"
         elif op == "add-text":
             if not {"words", "start", "end"} <= set(opts):
                 raise cli.ToolError("add-text needs words=, start= and end=")
@@ -219,8 +292,8 @@ def apply(plan, clips, line):
             said = f"shot {i + 1} zooms {args[1]} to {args[2]}"
         elif op == "focus":
             i = pick_shot(plan, args[0])
-            shots[i]["clip"].update(focus_x=min(1, max(0, number(args[1], "x"))), focus_y=min(1, max(0, number(args[2], "y"))))
-            said = f"shot {i + 1} reframed"
+            tight = refocus(plan, shots[i], min(1, max(0, number(args[1], "x"))), min(1, max(0, number(args[2], "y"))), number(args[3], "closer") if len(args) > 3 else None)
+            said = f"shot {i + 1} reframed" + (f", {tight:.2f}x closer to make room" if tight > 1 else "")
         elif op == "speed":
             i = pick_shot(plan, args[0])
             v = number(args[1], "speed")

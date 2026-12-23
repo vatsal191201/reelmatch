@@ -5,15 +5,18 @@ import numpy as np
 SHORT = 540  # tracking happens at this size; positions are far finer than a pixel
 
 
-def soften(mask, picture, radius=4, eps=60.0):
-    """Pull a mask's edge onto the picture's own edge (guided filter), so hair and leaves are not cut with scissors."""
+def soften(mask, picture, radius=4, eps=60.0, middle=.5):
+    """Pull a mask's edge onto the picture's own edge (guided filter), so hair and leaves are not cut with scissors.
+
+    A `middle` below a half lets the shape reach a little further out, for fills that must cover the whole thing.
+    """
     I, p = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY).astype(np.float32), mask.astype(np.float32)
     size = (2 * radius + 1,) * 2
     mean = lambda x: cv2.blur(x, size)
     mi, mp = mean(I), mean(p)
     a = (mean(I * p) - mi * mp) / (mean(I * I) - mi * mi + eps)
     out = mean(a) * I + mean(mp - a * mi)
-    return np.clip((out - .5) * 1.6 + .5, 0, 1)
+    return np.clip((out - middle) * 1.6 + .5, 0, 1)
 
 
 class Follower:

@@ -6,6 +6,7 @@ import functools
 import hashlib
 import os
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -79,6 +80,8 @@ def _net(name):
     # Without the arena, memory goes back to the computer after every picture instead of being kept for the next.
     options = onnxruntime.SessionOptions()
     options.enable_cpu_mem_arena = options.enable_mem_pattern = False
+    if name == "outline_decoder.onnx":  # small, and asked dozens of questions at a time: quickest as four single-threaded runs side by side
+        options.enable_cpu_mem_arena, options.intra_op_num_threads = True, 1
     return onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
@@ -134,17 +137,19 @@ class Outliner:
 
     def at(self, groups):
         """For each group of (x, y, wanted) points: three candidate masks as (score, steadiness, soft mask at 256)."""
-        out = []
-        for g in groups:
+        net = _net("outline_decoder.onnx")
+
+        def ask(g):
             pts = np.float32([[(x * self.k, y * self.k) for x, y, _ in g] + [(0, 0)]])
             lab = np.float32([[int(want) for _, _, want in g] + [-1]])
-            _, iou, low = _net("outline_decoder.onnx").run(None, {
+            iou, low = net.run(["iou_predictions", "low_res_masks"], {
                 "image_embeddings": self.code, "point_coords": pts, "point_labels": lab, "mask_input": np.zeros((1, 1, 256, 256), np.float32),
                 "has_mask_input": np.zeros(1, np.float32), "orig_im_size": np.float32([64, 64])})
             low = low[0, 1:]
             firm = (low > 1).sum((1, 2)) / np.maximum((low > -1).sum((1, 2)), 1)  # an outline that hardly depends on the threshold
-            out.append([(float(iou[0, c + 1]), float(firm[c]), low[c]) for c in range(3)])
-        return out
+            return [(float(iou[0, c + 1]), float(firm[c]), low[c]) for c in range(3)]
+        with ThreadPoolExecutor(4) as pool:
+            return list(pool.map(ask, groups))
 
     def full(self, low):
         """A 256-pixel soft mask as crisp 0..1 coverage at the picture's own size."""

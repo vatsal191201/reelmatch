@@ -338,6 +338,20 @@ def wrap(text, font, limit):
     return lines
 
 
+def line_count(t, W, H):
+    """How many lines a text block takes at its size."""
+    return len(wrap(t["text"], load_font(t.get("font", "bold"), max(8, round(t["size"] * H))), .9 * W))
+
+
+def keep_lines(t, before, W, H):
+    """After a text grew: the largest size, up to the one asked for, that does not break it into more lines."""
+    size, lines = t["size"], line_count({**t, "size": before}, W, H)
+    longest = lambda k: max(load_font(t.get("font", "bold"), max(8, round(k * H))).getlength(w) for w in t["text"].split() or [""])
+    while size > before and (line_count({**t, "size": size}, W, H) > lines or longest(size) > .9 * W):
+        size = max(before, size - .0005)
+    return round(size, 4)
+
+
 def draw(t, W, H):
     """Render one text block: (premultiplied BGR float, alpha, x, y) ready to composite."""
     size = max(8, round(t["size"] * H))
