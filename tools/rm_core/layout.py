@@ -6,6 +6,7 @@ Nothing here knows any named style. It measures three things and draws conclusio
   camera        how the whole picture shifts, turns and scales from one frame to the next
 """
 import bisect
+import math
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -114,6 +115,78 @@ def blends(V, most=26):
             if got is None or got[1] < 14 or got[3] < .3:  # the same scene seen a little later is movement, not a change of picture
                 keep.append((a, b, mix))
     return sorted(keep)
+
+
+def wipes(V, R, H, shortest=5, longest=40):
+    """Changes from one full picture to the next that travel: a circle that opens, a border that passes over at any angle.
+
+    Returns [(a, b, kind, where, reach)]: on frame a + i the new picture covers everything nearer than reach[i]; `where` is the centre (circle) or the direction (border).
+    Each block has one moment at which it changes, and those moments are ordered by distance from a point or along a direction.
+    """
+    n, h, w = V.shape[:3]
+    busy = H.mean((1, 2))
+    rows, cols = H.shape[1:]
+    ys, xs = (np.mgrid[0:rows, 0:cols] + .5) * BLOCK
+    fields = [("circle", (x * w, y * h), np.hypot(xs - x * w, ys - y * h)) for x in (.25, .375, .5, .625, .75) for y in (.25, .375, .5, .625, .75)]
+    for turn in range(0, 360, 15):
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        fields.append(("border", (c, s), xs * c + ys * s))
+    out, runs = [], []
+    for low in (.02, .035, .055, .08, .12):  # a camera on the move adds change of its own before and after
+        go = np.r_[False, (busy > low) & (busy < .55), False]
+        for a, b in np.flatnonzero(go[1:] != go[:-1]).reshape(-1, 2).tolist():
+            if shortest <= b - a <= longest and busy[a:b].sum() > .6 and (a, b) not in runs:
+                runs.append((a, b))
+    for a, b in runs:
+        if not any(a < q[1] and b > q[0] for q in out):
+            top, when = R[a:b].max(0), R[a:b].argmax(0)
+            sure = top > 13
+            if sure.mean() < .5:
+                continue
+            tops, step = [], max(1, int(sure.sum()) // 700)
+            for kind, where, D in fields:
+                d, q = D[sure], when[sure]
+                lo, far = D.min(), np.ptp(D)
+                near, end = np.meshgrid(lo + far * np.linspace(-.3, .7, 11), lo + far * np.linspace(.3, 1.4, 12))
+                line = (end - near).ravel() > .3 * far
+                near, end = near.ravel()[line, None], end.ravel()[line, None]
+                off = np.abs(near + (end - near) * q[None, ::step] / (b - a - 1) - d[None, ::step])
+                hits = (off < .06 * max(w, h)).mean(1)
+                j = int(hits.argmax())
+                g = near[j, 0] + (end[j, 0] - near[j, 0]) * np.arange(b - a) / (b - a - 1)
+                for _ in range(2):  # it may start gently or slow down: follow what changes on each frame
+                    seen = [d[(q == i) & (np.abs(d - g[i]) < .12 * max(w, h))] for i in range(b - a)]
+                    ok = np.array([len(v) >= 6 for v in seen])
+                    if ok.sum() < 5:
+                        break
+                    fit = np.polyfit(np.flatnonzero(ok), [np.median(v) for v in seen if len(v) >= 6], 2, w=[len(v) ** .5 for v in seen if len(v) >= 6])
+                    new = np.polyval(fit, np.arange(b - a))
+                    if np.all(np.diff(new) > 0):
+                        g = new
+                good = float((np.abs(d - g[q]) < .05 * max(w, h)).mean())
+                tops.append((good, kind, where, D, g))
+            tops.sort(key=lambda q: -q[0])
+            best = (.85, None)
+            for good, kind, where, D, g in tops[:4]:  # several centres can explain the moments; the pictures themselves decide
+                inside = np.flatnonzero((g > D.min()) & (g < D.max()))
+                if good < (.4 if b - a > 8 else .55) or len(inside) < 3 or (D <= g[inside[0]]).mean() > .3 or (D <= g[inside[-1]]).mean() < .7:  # it has to pass over the whole picture
+                    continue
+                first, last = a + int(inside[0]), min(n - 1, a + int(inside[-1]) + 1)
+                tiny_ = lambda f: cv2.resize(cv2.GaussianBlur(f, (0, 0), 3), (cols, rows), interpolation=cv2.INTER_AREA).astype(np.float32)
+                A, B, wins = tiny_(V[max(0, first - 1)]), tiny_(V[last]), []
+                if np.abs(A - B).mean() < 12:
+                    continue
+                for i in inside[1:-1]:
+                    if min((D <= g[i]).mean(), (D > g[i]).mean()) > .08:
+                        now = tiny_(V[a + i])
+                        mix = np.where((D <= g[i])[..., None], B, A)
+                        wins.append((np.abs(now - mix).mean(), min(np.abs(now - A).mean(), np.abs(now - B).mean())))
+                left = np.sum(wins, 0)[0] / max(np.sum(wins, 0)[1], 1e-6) if len(wins) >= 2 else 1
+                if left < best[0]:
+                    best = (left, (first, last, kind, where, [float(v) for v in g[inside[0]:inside[0] + last - first]]))
+            if best[1]:
+                out.append(best[1])
+    return sorted(out)
 
 
 def patches(H, least=.006):
@@ -843,6 +916,161 @@ def _a_face(V, c, k):
         size = (area * w * h) ** .5 / max(1.0, ((x1 - x0) * (y1 - y0)) ** .5)
         hits.append(.72 < size < 1.5 and x0 < x * w < x1 and y0 < y * h < y1)
     return np.mean(hits) >= .4
+
+
+def leaning(V, H, least=8):
+    """Four-sided pictures that lie at an angle, such as photographs dropped on a table: [{start, end, turn, corners, at: {frame: (cx, cy, width, height, turn)}}], in order of arrival.
+
+    One counts when its outline is plain to see for a while. It is then taken to stay until most of its place changes at once.
+    """
+    n, h, w = V.shape[:3]
+    live, done = [], []
+
+    def quads(t):
+        out = []
+        edge = cv2.dilate(cv2.Canny(cv2.GaussianBlur(V[t], (3, 3), 0), 60, 140), np.ones((3, 3), np.uint8))
+        for c in (*cv2.findContours(cv2.bitwise_not(edge), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0], *cv2.findContours(edge, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]):
+            if cv2.contourArea(c) < .035 * w * h:
+                continue
+            (cx, cy), (a, b), turn = cv2.minAreaRect(c)
+            lean = (turn + 45) % 90 - 45
+            if abs(turn - lean) % 180 > 45:
+                a, b = b, a
+            if min(a, b) >= .2 * min(w, h) and max(a, b) < 2.4 * min(a, b) and cv2.contourArea(cv2.convexHull(c)) > .93 * a * b and a * b < .8 * w * h:
+                out.append((cx, cy, a, b, lean))
+        return sorted(out, key=lambda q: -q[2] * q[3])
+    with ThreadPoolExecutor(4) as pool:
+        seen = list(pool.map(quads, range(n)))
+    for t in range(n):
+        for q in seen[t]:
+            p = next((p for p in live if np.hypot(p["at"][max(p["at"])][0] - q[0], p["at"][max(p["at"])][1] - q[1]) < .07 * max(w, h) and abs(p["at"][max(p["at"])][4] - q[4]) < 7
+                      and .7 < p["at"][max(p["at"])][2] * p["at"][max(p["at"])][3] / (q[2] * q[3]) < 1.45), None)
+            if p is None:
+                live.append({"at": {t: q}})
+            elif t not in p["at"]:  # the largest outline on a frame is the frame around the picture
+                p["at"][t] = q
+        done += [p for p in live if t - max(p["at"]) > 6]
+        live = [p for p in live if t - max(p["at"]) <= 6]
+    cards = []
+    for p in done + live:
+        ts = sorted(p["at"])
+        calm = np.median([p["at"][t] for t in ts], 0)
+        if ts[-1] - ts[0] >= least and len(ts) > .5 * (ts[-1] - ts[0]) and abs(calm[4]) >= 3.5:
+            cards.append({"start": ts[0], "end": ts[-1] + 1, "at": p["at"], "calm": calm})
+    cards.sort(key=lambda c: (c["start"], -c["calm"][2] * c["calm"][3]))
+    out = []
+    for c in cards:  # a frame around a picture gives two outlines
+        q = next((q for q in out if np.hypot(*(q["calm"][:2] - c["calm"][:2])) < .06 * max(w, h) and abs(q["calm"][4] - c["calm"][4]) < 3 and q["start"] - 6 <= c["start"] <= q["end"] + 6), None)
+        if q:
+            big, small = (q, c) if q["calm"][2] * q["calm"][3] >= c["calm"][2] * c["calm"][3] else (c, q)
+            q["at"] = {**{t: v for t, v in small["at"].items() if min(big["at"]) > t and v[2] * v[3] > .9 * big["calm"][2] * big["calm"][3]}, **big["at"]}
+            q["calm"], q["end"] = big["calm"], max(q["end"], c["end"])
+            q["start"] = min(q["at"])
+        else:
+            out.append(c)
+    rows, cols = H.shape[1:]
+
+    def place(q):
+        m = np.zeros((rows, cols), np.uint8)
+        cv2.fillPoly(m, [np.round(cv2.boxPoints(((q[0] / BLOCK, q[1] / BLOCK), (q[2] / BLOCK * .9, q[3] / BLOCK * .9), q[4]))).astype(np.int32)], 1)
+        return m > 0
+    moved = lambda t: cv2.resize((cv2.absdiff(V[t], V[t - 1]).max(2) > 26).astype(np.float32), (cols, rows), interpolation=cv2.INTER_AREA) > .4
+    for i, c in enumerate(out):
+        mine, hidden = place(c["calm"]), np.zeros((rows, cols), bool)
+        for t in range(c["end"], n):
+            for o in out:
+                if o is not c and o["start"] - 4 <= t < o["end"] and o["start"] > c["start"]:
+                    hidden |= place(o["calm"])
+            left = mine & ~hidden
+            if left.sum() < .1 * mine.sum() or moved(t)[left].mean() > .55:
+                break
+            c["end"] = t + 1
+        c["place"], c["cuts"] = mine, []
+        for t in range(c["start"] + 6, c["end"]):  # another picture in the same frame
+            if t in c["at"] and t - 1 in c["at"] and moved(t)[mine & ~hidden].mean() > .55 and t - (c["cuts"] or [0])[-1] > 3:
+                c["cuts"].append(t)
+        ring = cv2.dilate(mine.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        for t in range(c["start"] - 1, max(-1, c["start"] - 9), -1):  # it was already there while it moved into place
+            if H[t][ring].mean() < .12:
+                break
+            c["start"] = t
+        c["turn"], c["corners"] = float(c["calm"][4]), [[round(float(x / w), 3), round(float(y / h), 3)] for x, y in cv2.boxPoints((tuple(c["calm"][:2]), tuple(c["calm"][2:4]), c["calm"][4]))]
+    return sorted(out, key=lambda c: c["start"])
+
+
+def _detail(f):
+    return np.abs(cv2.Laplacian(cv2.GaussianBlur(f.astype(np.float32), (3, 3), 0), cv2.CV_32F)).mean(2)
+
+
+def insets(V, H, least=6):
+    """Stretches in which a sharp picture lies in front of a soft one, usually its own blurred copy: [{start, end, path: {frame: [x0, y0, x1, y1]}, own}].
+
+    Such a window often stands still, so nothing about it moves; what gives it away is that the detail stops all along its border.
+    """
+    n, h, w = V.shape[:3]
+    k = 240 / max(h, w)
+    size = max(8, round(w * k)), max(8, round(h * k))
+    edges = [0, *(int(t) for t in np.flatnonzero(H.mean((1, 2)) > .5) if t), n]
+    out = []
+    for a, b in zip(edges, edges[1:]):
+        if b - a < least:
+            continue
+        tries = []
+        for t in np.unique(np.linspace(a, b - 1, 7).astype(int)[1:-1]):
+            f = cv2.resize(V[t], size, interpolation=cv2.INTER_AREA)
+            d = _detail(f)
+            for r in sorted(rectangles(f, .25, .5), key=lambda r: (r[1] - r[3]) * (r[4] - r[2])):  # the largest: lines inside the picture make smaller ones
+                x0, y0, x1, y1 = r[1:]
+                rests = sum((x0 < 2, y0 < 2, x1 > size[0] - 3, y1 > size[1] - 3))
+                if rests > 2 or (x0 < 2 or x1 > size[0] - 3) and (y0 < 2 or y1 > size[1] - 3):  # out of focus things behind a near one do that
+                    continue
+                outer = np.ones(d.shape, bool)
+                outer[max(0, y0 - 3):y1 + 4, max(0, x0 - 3):x1 + 4] = False
+                inner = d[y0 + 4:max(y0 + 5, y1 - 3), x0 + 4:max(x0 + 5, x1 - 3)]
+                if outer.mean() < .06 or not inner.size or f[outer].std() < 3:
+                    continue
+                if not (np.median(inner) > .9 and np.percentile(inner, 60) > 3.5 * np.percentile(d[outer], 75)):
+                    continue
+                e, sharp = max(4, size[0] // 24), np.percentile(inner, 60)  # detail right up to every border, and none just past it
+                strips = [(d[y0 + 3:y1 - 2, x0 + 3:x0 + 3 + e], d[y0:y1, max(0, x0 - 3 - e):max(0, x0 - 3)]), (d[y0 + 3:y0 + 3 + e, x0 + 3:x1 - 2], d[max(0, y0 - 3 - e):max(0, y0 - 3), x0:x1]),
+                          (d[y0 + 3:y1 - 2, x1 - 2 - e:x1 - 2], d[y0:y1, x1 + 4:x1 + 4 + e]), (d[y1 - 2 - e:y1 - 2, x0 + 3:x1 - 2], d[y1 + 4:y1 + 4 + e, x0:x1])]
+                if all(np.percentile(i, 60) > (2 * np.percentile(o, 60) + .1 if o.size else .3 * sharp) and (not o.size or np.percentile(o, 75) < .4 * sharp) for i, o in strips):  # a sky may be smooth, but never as smooth as the blur
+                    tries.append((t, r))
+                    break
+        if len(tries) < 3:
+            continue
+        near = [sum(max(abs(p[1][i] - q[1][i]) for i in (1, 2, 3, 4)) < .06 * max(size) for q in tries) for p in tries]
+        if max(near) < 3:
+            continue
+        t0, r0 = tries[int(np.argmax(near))]
+        small = {t: cv2.resize(V[t], size, interpolation=cv2.INTER_AREA) for t in range(a, b)}
+        c = _extend(small, {t0: r0}, "rect", .4)
+        if len(c) < .6 * (b - a):
+            continue
+        path = {t: _finer(V[t], [v / k for v in c[t][1:]], "rect") for t in sorted(c)}
+        x0, y0, x1, y1 = (int(round(v)) for v in path[t0])
+        soft = lambda q: cv2.GaussianBlur(cv2.resize(q, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 5)
+        pic = V[t0, y0 + 2:y1 - 2, x0 + 2:x1 - 2]
+        ph, pw = pic.shape[:2]  # the same picture, filling the frame
+        kw, kh = min(pw, ph * w / h), min(ph, pw * h / w)
+        fill = pic[int((ph - kh) / 2):int((ph + kh) / 2), int((pw - kw) / 2):int((pw + kw) / 2)]
+        A, B = soft(fill), soft(V[t0])
+        ring = cv2.resize(np.uint8([[1]]), (64, 64)) > 0
+        ring[int(y0 / h * 64):int(np.ceil(y1 / h * 64)), int(x0 / w * 64):int(np.ceil(x1 / w * 64))] = False
+        A, B = A[ring] - A[ring].mean(0), B[ring] - B[ring].mean(0)
+        same = float((A * B).sum() / max(np.sqrt((A ** 2).sum() * (B ** 2).sum()), 1e-6))
+        tone = np.abs(np.median(soft(fill)[ring], 0) - np.median(soft(V[t0])[ring], 0)).max()
+        out.append({"start": a, "end": b, "path": path, "own": same > .3 or tone < 40, "at": int(t0), "blur": _softness(fill, V[t0], ring)})
+    return out
+
+
+def _softness(fill, f, ring):
+    """How far the backdrop is blurred, as a share of the picture's height."""
+    h, w = 160, max(8, round(160 * f.shape[1] / f.shape[0]))
+    out = cv2.resize(ring.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+    want = np.median(_detail(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA))[out])
+    base = cv2.resize(fill, (w, h), interpolation=cv2.INTER_AREA)
+    return min((.008, .012, .018, .025, .035, .05, .07), key=lambda s: abs(math.log(max(np.median(_detail(cv2.GaussianBlur(base, (0, 0), s * h))[out]), 1e-3) / max(want, 1e-3))))
 
 
 def _in_a_corner(c, w, h):

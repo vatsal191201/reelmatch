@@ -264,3 +264,48 @@ def test_a_pane_in_the_corner_of_the_room_is_not_a_window():
     assert not layout._in_a_corner(slides, 135, 240)
     free = {t: (3, 20, 20, 90 - max(0, 12 - t), 80) for t in range(400)}
     assert not layout._in_a_corner(free, 135, 240)
+
+
+def test_no_hairline_between_neighbours():
+    """Three tiles whose borders fall between pixels, over black: every pixel is fully covered."""
+    third = 1 / 3
+    tiles = [{"kind": "paint", "fill": "#ffffff", "box": [i * third, 0, third, 1]} for i in range(3)]
+    f = compose.Painter(recipe(tiles, {}, size=(400, 640)), None).frame(0)
+    assert f.min() == 255
+
+
+def test_reads_a_window_before_a_soft_copy_and_leaning_cards_and_wipes():
+    """Three things a cut detector cannot see: a still window over its own blur, a photograph lying at an angle, a circle that opens."""
+    H, W, n = 480, 270, 40
+    a, b, c = (lambda t, i=i: layered.shot(i, t, W, H) for i in (3, 5, 8))
+    soft = []
+    for t in range(n):
+        f = cv2.GaussianBlur(a(t), (0, 0), 14)
+        f[150:330, 24:246] = cv2.resize(a(t)[120:360], (222, 180), interpolation=cv2.INTER_AREA)
+        soft.append(f)
+    V = np.stack(soft)
+    found = layout.insets(V, layout.hard(layout.changes(V)[0]))
+    assert len(found) == 1 and found[0]["own"] and np.abs(np.subtract(found[0]["path"][20], (24, 150, 246, 330))).max() < 4
+
+    M = cv2.getRotationMatrix2D((80, 100), -9, 1)
+    M[:, 2] += (55, 110)
+    cards = []
+    for t in range(n):
+        f = b(t)
+        if t >= 12:
+            card = np.full((200, 160, 3), 245, np.uint8)
+            card[10:170, 10:150] = cv2.resize(c(t)[100:380], (140, 160), interpolation=cv2.INTER_AREA)
+            on = cv2.warpAffine(np.full((200, 160), 255, np.uint8), M, (W, H)) > 127
+            f = np.where(on[..., None], cv2.warpAffine(card, M, (W, H)), f)
+        cards.append(f)
+    V = np.stack(cards)
+    found = layout.leaning(V, layout.hard(layout.changes(V)[0]))
+    assert len(found) == 1 and abs(found[0]["start"] - 12) <= 2 and abs(found[0]["turn"] - 9) < 1.5 and found[0]["end"] == n
+
+    ys, xs = np.mgrid[0:H, 0:W]
+    d = np.hypot(xs - W / 2, ys - H / 2)
+    V = np.stack([np.where((d < (t - 14) * 22)[..., None], c(t), a(t)) for t in range(n)])
+    R = layout.changes(V)[0]
+    (first, last, kind, where, reach), = layout.wipes(V, R, layout.hard(R))
+    assert kind == "circle" and abs(first - 15) <= 2 and abs(last - 27) <= 3 and np.hypot(where[0] - W / 2, where[1] - H / 2) < 36  # centres are tried an eighth of the frame apart
+    assert not layout.insets(V, layout.hard(R)) and not layout.leaning(V, layout.hard(R))

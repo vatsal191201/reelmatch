@@ -543,11 +543,32 @@ def read_part(draft, box, start, end, depth=0, whole=False):
             p = q["path"][t]
             draft.windows.append((start + t, [box[0] + p[0] * box[2], box[1] + p[1] * box[3], p[2] * box[2], p[3] * box[3]], "a picture inside a picture"))
         return layers, owner, V
+    if depth == 0 and not whole:
+        front = in_front(V, layout.insets(V, H))
+        if front:
+            at = 0
+            for q in [*front, None]:
+                stop = q["start"] if q else n
+                if stop - at >= 1:
+                    some, theirs, _ = read_part(draft, box, start + at, start + stop, depth, whole=stop - at < 8)
+                    for s in some:
+                        s["span"] = [s["span"][0] + at, s["span"][1] + at]
+                    layers += some
+                    owner[at:stop] = theirs
+                if q:
+                    layers += inset_layers(draft, V, q, start, aspect, own)
+                    at = q["end"]
+            return layers, owner, V
+    cards = layout.leaning(V, H) if depth == 0 and not whole else []
+    for t in range(n) if cards else ():  # what goes on in and around them is not the picture underneath
+        here = np.any([c["place"] for c in cards if c["start"] - 2 <= t <= c["end"] + 1] or [np.zeros(H.shape[1:], bool)], 0)
+        here = cv2.dilate(here.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        H[t][here] = (~here).any() and H[t][~here].mean() > .5
     standing = layout.always_split(V, H) + layout.grid_boxes(V, held)
     found = layout.recurring(V, layout.patches(H), H, held) + standing
     X, Y, inner = layout.lines(V, found)
     X, Y = layout.real_lines(V, H, X, Y, standing)
-    parts = layout.chapters(V, H, X, Y) if whole is False else [0, n]
+    parts = layout.chapters(V, H, X, Y) if whole is False and not cards else [0, n]
     if len(parts) > 2:  # the picture is divided only for part of the time
         for a, b in zip(parts, parts[1:]):
             some, theirs, _ = read_part(draft, box, start + a, start + b, depth, whole=True)
@@ -558,8 +579,9 @@ def read_part(draft, box, start, end, depth=0, whole=False):
         return layers, owner, V
     whole_ = lambda b: [box[0] + b[0] / w * box[2], box[1] + b[1] / h * box[3], (b[2] - b[0]) / w * box[2], (b[3] - b[1]) / h * box[3]]
     mixes = layout.blends(V)
-    cuts = [(a + b + 1) // 2 for a, b, _ in mixes]
-    for a, b, _ in mixes:
+    passes = [q for q in (layout.wipes(V, R, H) if depth == 0 else []) if not any(q[0] < b and q[1] > a for a, b, _ in mixes)]
+    cuts = [(a + b + 1) // 2 for a, b, *_ in mixes + passes]
+    for a, b, *_ in mixes + passes:
         H[a + 1:b + 1] = False
     pieces = layout.pieces(V, H, X, Y, cuts)
     shots = [Shot(p, p.box(X, Y), (X, Y)) for p in pieces]
@@ -596,12 +618,19 @@ def read_part(draft, box, start, end, depth=0, whole=False):
     for s in shots:
         layers += shot_layers(draft, V, H, s, start, aspect, reel.fps, depth, own)
         busy[s.start:s.end] |= len(s.cells) < (len(X) - 1) * (len(Y) - 1)
+    for a, b, *_ in passes:
+        busy[a:b + 1] = True
+    for c in cards:
+        busy[c["start"]:c["end"]] = True
     if depth == 0 or h * w > 40000:
         for m in layout.movers(V, held, busy, cuts=[t for t in range(1, n) if whole_change[t] > .8]):
             layers.append(moving_window(draft, V, m, start, aspect, own))
             draft.windows += [(start + t, whole_(m["path"][t]), "a moving window") for t in list(m["path"])[1::4]]
         layers = [q for q in layers if not str(q.get("id", "")).startswith("fill") or not carried_in(draft, q, layers, w, h, start)]
     soften(draft, layers, mixes, start)
+    uncover(draft, layers, passes, start, w, h)
+    for c in cards:
+        layers += card_layers(draft, V, c, start, aspect)
     return layers, owner, V
 
 
@@ -704,6 +733,45 @@ def halo(V, f):
     return round(5 / (y1 - y0), 4) if near - far > 18 else None
 
 
+def in_front(V, found):
+    """Join stretches of one sharp picture before a soft one that are only parted by a flash or another change of colour."""
+    out = []
+    for q in found:
+        q["treated"] = []
+        p = out[-1] if out else None
+        if p and 0 <= q["start"] - p["end"] <= 12 and np.abs(np.subtract(p["path"][max(p["path"])], q["path"][min(q["path"])])).max() < .04 * max(V.shape[1:3]):
+            a, b = V[p["end"] - 1], V[q["start"]]
+            if like(a, b) > .8 or recolour(a, b)[1] > .8 and like(a, b) > .5:
+                spans = [(p["end"], q["start"])] if q["start"] > p["end"] else [(q["start"], q["end"])]
+                if q["start"] > p["end"] or recolour(a, b)[2] > .035:
+                    p["treated"] += [(s, e, [recolour(a if s == p["end"] else V[t - 1], V[t])[0] for t in range(s, min(e, s + 1))]) for s, e in spans]
+                p["path"].update(q["path"])
+                p["end"] = q["end"]
+                continue
+        out.append(q)
+    return out
+
+
+def inset_layers(draft, V, q, start, aspect, own):
+    """A window in front of a softened picture: usually the same footage twice."""
+    n, h, w = V.shape[:3]
+    a, b = q["start"], q["end"]
+    path = {t: [p[0] / w, p[1] / h, (p[2] - p[0]) / w, (p[3] - p[1]) / h] for t, p in q["path"].items()}
+    x0, y0, x1, y1 = (int(round(v)) for v in q["path"][q["at"]])
+    size = path[q["at"]]
+    name = draft.slot(start + a, start + b, aspect * size[2] / max(size[3], 1e-6), V[q["at"], y0 + 2:y1 - 2, x0 + 2:x1 - 2])
+    behind = name if q["own"] else draft.slot(start + a, start + b, aspect, V[q["at"]])
+    own(name, a, b, (0, 0, w, h))
+    light = [{"type": "matrix", "m": ms[0], "span": [int(s - a), int(e - a)]} for s, e, ms in q["treated"]]
+    draft.windows += [(start + t, path[t], "a window before a soft picture") for t in list(path)[2::6] if path[t][2] * path[t][3] < .9]
+    draft.notes.append({"what": "window before a soft copy of itself" if q["own"] else "window before a soft picture", "frames": [int(start + a), int(start + b)]})
+    span = [int(a), int(b)]
+    front = {"kind": "media", "slot": name, "span": span, "box": boxes_over_time(path, a)}
+    if light:
+        front["filters"] = light
+    return [{"kind": "media", "slot": behind, "span": span, "box": [0, 0, 1, 1], "filters": [{"type": "blur", "by": q["blur"]}, *light]}, front]
+
+
 def moving_window(draft, V, m, start, aspect, own):
     n, h, w = V.shape[:3]
     a, b = m["start"], m["end"]
@@ -756,6 +824,73 @@ def read_nest(draft, V, H, held, nested, aspect, start, own):
         layers.append({"kind": "use", "part": part, "span": [int(a), int(b)], "box": boxes_over_time(keys, a)})
         before = part
     return layers
+
+
+def card_layers(draft, V, c, start, aspect):
+    """A picture lying at an angle, with its paper frame when it has one."""
+    n, h, w = V.shape[:3]
+    a, b = c["start"], c["end"]
+    cx, cy, cw, ch, _ = c["calm"]
+    sure = max(c["at"]) if not c["cuts"] else c["cuts"][0] - 1
+    look = min((t for t in c["at"] if t <= sure), key=lambda t: float(np.abs(np.subtract(c["at"][t], c["calm"])).sum()))
+    level = lambda t: cv2.getRectSubPix(cv2.warpAffine(V[t], cv2.getRotationMatrix2D((c["at"].get(t, c["calm"])[0], c["at"].get(t, c["calm"])[1]), c["calm"][4], 1), (w, h)), (max(8, int(cw)), max(8, int(ch))), tuple(float(v) for v in c["at"].get(t, c["calm"])[:2]))
+    pic = level(look).astype(np.float32)
+    H_, W_ = pic.shape[:2]
+    e = max(2, round(.02 * min(H_, W_)))
+    paper = np.median(np.concatenate([pic[e, W_ // 8:-W_ // 8], pic[-1 - e, W_ // 8:-W_ // 8], pic[H_ // 8:-H_ // 8, e], pic[H_ // 8:-H_ // 8, -1 - e]]), 0)
+    flat_ = np.abs(pic - paper).max(2) < 30
+    row, col = flat_[:, W_ // 8:-W_ // 8].mean(1) > .85, flat_[H_ // 8:-H_ // 8].mean(0) > .85
+    run = lambda v: int(np.argmin(v[e:])) + e if v[e] and not v[e:].all() else 0
+    sides = [run(col) / W_, run(row) / H_, run(col[::-1]) / W_, run(row[::-1]) / H_]
+    framed = min(sides) > .012 and max(sides) < .35
+    inner = [round(sides[0], 4), round(sides[1], 4), round(1 - sides[0] - sides[2], 4), round(1 - sides[1] - sides[3], 4)] if framed else [0, 0, 1, 1]
+    x0, y0, x1, y1 = int(inner[0] * W_), int(inner[1] * H_), int((inner[0] + inner[2]) * W_), int((inner[1] + inner[3]) * H_)
+    edges, children = [a, *c["cuts"], b], [{"kind": "paint", "fill": hexed(paper)}] if framed else []
+    for p, q in zip(edges, edges[1:]):
+        name = draft.slot(start + p, start + q, cw * inner[2] / max(ch * inner[3], 1e-6), level(min(max((p + q) // 2, look if p <= look < q else p), n - 1))[y0:y1, x0:x1])
+        children.append({"kind": "media", "slot": name, "span": [int(p - a), int(q - a)], "box": inner})
+    path = {t: [(v[0] - cw / 2) / w, (v[1] - ch / 2) / h, cw / w, ch / h] for t, v in c["at"].items() if a <= t < b}
+    node = {"kind": "group", "id": f"card_{start + a}", "span": [int(a), int(b)], "box": boxes_over_time(path, a), "rotate": round(c["turn"], 1), "children": children}
+    draft.notes.append({"what": "leaning card", "frames": [int(start + a), int(start + b)]})
+    return [node]
+
+
+def uncover(draft, layers, passes, start, w, h):
+    """Where the next picture is uncovered by a circle that opens or a border that passes over, start it early behind that shape."""
+    for a, b, kind, where, reach in passes:
+        t = (a + b + 1) // 2
+        before = [l for l in layers if l.get("span", [0, 0])[1] == t and l["kind"] in ("media", "group")]
+        after = [l for l in layers if l.get("span", [0])[0] == t and l["kind"] in ("media", "group") and not l.get("mask")]
+        if not before or len(after) != 1:
+            continue
+        q, shift = after[0], t - a
+        for p in before:
+            p["span"] = [p["span"][0], b]
+        q["span"] = [a, q["span"][1]]
+        for f in q.get("filters", ()):
+            if "span" in f:
+                f["span"] = [f["span"][0] + shift, f["span"][1] + shift]
+        slot = draft.slots.get(q.get("slot") or (q.get("children") or [{}])[0].get("slot"))
+        if slot:
+            slot["start"] -= shift
+            slot["frames"] += shift
+        for inner in (q, *q.get("children", ())):  # growth seen while the picture was still being uncovered was the opening, not the picture
+            ks = inner["scale"].get("keys") if isinstance(inner.get("scale"), dict) else None
+            if ks and abs(scene.at(inner["scale"], b - t) - ks[0][1]) > .4 * abs(ks[-1][1] - ks[0][1]):
+                inner.pop("scale")
+        big = 3.0 * max(w, h)
+        if kind == "circle":
+            boxes = [[(where[0] - r) / w, (where[1] - r) / h, 2 * r / w, 2 * r / h] for r in (max(r, 1.0) for r in reach)] + [[(where[0] - big) / w, (where[1] - big) / h, 2 * big / w, 2 * big / h]]
+            shape = {"kind": "paint", "shape": "ellipse"}
+        else:  # a very large square whose leading side is the border
+            c, s = where
+            along = -s * w / 2 + c * h / 2
+            at = [(c * (r - big / 2) - s * along, s * (r - big / 2) + c * along) for r in (*reach, big)]
+            boxes = [[(x - big / 2) / w, (y - big / 2) / h, big / w, big / h] for x, y in at]
+            shape = {"kind": "paint", "shape": "rect", "rotate": round(math.degrees(math.atan2(s, c)), 2)}
+        shape["box"] = {"keys": [[i, [round(v, 4) for v in x]] for i, x in enumerate(boxes)]}
+        q["mask"] = {"node": shape}
+        draft.notes.append({"what": "wipe", "frames": [int(start + a), int(start + b)], "shape": kind})
 
 
 def soften(draft, layers, mixes, start):

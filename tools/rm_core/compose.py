@@ -174,6 +174,8 @@ class Painter:
         self.size = plan["output"]["width"], plan["output"]["height"]
         self.small, self.now = Small(), 0
 
+    still = True  # nothing from here up to the whole picture is moving
+
     def frame(self, t, background=(0, 0, 0)):
         self.now = t
         W, H = self.size
@@ -192,7 +194,9 @@ class Painter:
         for n in nodes[first:]:
             u = scene.alive(n, t)
             if u is not None:
+                was, self.still = self.still, self.still and not n.get("shake") and not any(scene.moving(n.get(k)) for k in ("box", "rotate", "scale", "shift", "corners"))
                 self.layer(n, u, M, box, target, clips)
+                self.still = was
 
     def hides_all(self, n, t, M, box, target, clips):
         """A plain picture or colour that covers everything already drawn here, so what is under it can be skipped."""
@@ -217,6 +221,8 @@ class Painter:
             return
         unit = box[1] * scale_of(M, box)
         quad = project(m, corners(own))
+        if self.still and upright(quad) and np.ptp(np.round(quad), 0).min() >= 1:
+            quad = np.round(quad)  # neighbours that share a border between two pixels would leave a dark hairline there
         loose = n["kind"] in ("group", "use") and not n.get("clip", True)
         if _simple(n, u) and (strength >= 1 or n["kind"] not in ("group", "use")):
             self.content(n, u, m, own, box, unit, quad, loose, strength, target, clips)
@@ -374,6 +380,8 @@ class Painter:
                 else:
                     inside = outline(shape, own, thick)
         polys = [project(m, p) for p in polys]
+        if self.still and inside is None and stroke is None:
+            polys = [np.round(p) if upright(p) and np.ptp(np.round(p), 0).min() >= 1 else p for p in polys]
         area = target.within(*bounds(np.concatenate(polys), 1))
         if area[2] <= area[0] or area[3] <= area[1]:
             return

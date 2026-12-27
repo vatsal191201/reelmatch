@@ -233,10 +233,17 @@ def style_of(plan, evidence):
     elif most > 1 and grid[True] > .1 * sum(grid.values()):
         out.append(f"up to {most} pictures on screen at once")
     kinds = Counter(q["what"] for q in evidence["notes"])
+    soft = kinds["window before a soft copy of itself"] + kinds["window before a soft picture"]
+    if soft:
+        out.append(f"{soft} time(s) a sharp picture in front of a softened one")
     if kinds["moving window"]:
         out.append(f"{kinds['moving window']} window(s) that move over the picture")
     if kinds["fill"]:
         out.append(f"{kinds['fill']} moment(s) where a shape is filled with one colour")
+    if kinds["leaning card"]:
+        out.append(f"{kinds['leaning card']} picture(s) lying at an angle over the others")
+    if kinds["wipe"]:
+        out.append(f"{kinds['wipe']} time(s) the next picture is uncovered by a circle or a border that passes over")
     if kinds["blend"]:
         out.append(f"{kinds['blend']} soft change(s) from one picture into the next")
     flips = sum(any(f["type"] == "matrix" for f in n.get("filters", ())) for n in nodes)
@@ -248,7 +255,7 @@ def style_of(plan, evidence):
     lines = sum(n["kind"] == "paint" and str(n.get("id", "")).startswith(("line", "cross")) for n in nodes)
     if lines:
         out.append(f"{lines} fixed line(s) or cross(es)")
-    layered = bool(plan["parts"] or grid[True] > .1 * max(sum(grid.values()), 1) or kinds["moving window"] or kinds["fill"] >= 2 or lines >= 2)
+    layered = bool(plan["parts"] or grid[True] > .1 * max(sum(grid.values()), 1) or kinds["moving window"] or soft or kinds["leaning card"] or kinds["wipe"] or kinds["fill"] >= 2 or lines >= 2)
     back = sum("same_as" in s for s in plan["slots"].values())
     if back:
         out.append(f"{back} picture(s) that come back later")

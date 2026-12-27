@@ -96,13 +96,20 @@ def _warp(img, T, size, how=cv2.INTER_LINEAR, edge=cv2.BORDER_CONSTANT):
 
 
 def undo(filters):
-    """Can the look of these filters be taken off again? Only plain colour changes can."""
-    return all(f["type"] == "matrix" for f, _ in filters)
+    """Can the look of these filters be taken off again? Only plain colour changes can. A softened picture is compared with itself, equally soft."""
+    return all(f["type"] in ("matrix", "blur") for f, _ in filters)
+
+
+def _kin(layer):
+    """What a layer's picture may be rebuilt from: the same footage, as soft as it is."""
+    return layer[0], *(str(f.get("by")) for f, _ in layer[3] if f["type"] == "blur")
 
 
 def _matrices(filters):
     M = np.eye(4)
     for f, u in filters:
+        if f["type"] != "matrix":
+            continue
         m = np.eye(4)
         m[:3] = np.float64(scene.at(f["m"], u)).reshape(3, 4)
         M = m @ M
@@ -152,7 +159,7 @@ def frame(V, traces, t, by_slot, run):
         size = lambda T: abs(np.linalg.det(T[:2, :2])) ** .5
         fine = size(T)
         # A small copy of a picture says little about a large one, so sharp sightings go first.
-        order = sorted((abs(p - pos) + 3 * max(0, np.log2(fine / max(size(traces[q].layers[j][2]), 1e-6)) - .15) + .001 * abs(q - t), q, j) for q, j, p in by_slot[slot] if run[q] != run[t])
+        order = sorted((abs(p - pos) + 3 * max(0, np.log2(fine / max(size(traces[q].layers[j][2]), 1e-6)) - .15) + .001 * abs(q - t), q, j) for q, j, p in by_slot[_kin(now.layers[i])] if run[q] != run[t])
         before = [(d, q, j) for d, q, j in order if traces[q].layers[j][1] <= pos + 1e-6]
         after = [(d, q, j) for d, q, j in order if traces[q].layers[j][1] > pos + 1e-6]
         d_still = lambda side: len({traces[q].layers[j][1] for _, q, j in side[:24]}) == 1
@@ -231,7 +238,7 @@ def compare(V, plan, masks=None, drawn=None, every=1, keep=()):
         by_slot = {}
         for t, tr in enumerate(traces):
             for j, layer in enumerate(tr.layers):
-                by_slot.setdefault(layer[0], []).append((t, j, layer[1]))
+                by_slot.setdefault(_kin(layer), []).append((t, j, layer[1]))
         run = twins(V)
         rows, cols = max(1, round(H / 15)), max(1, round(W / 15))
         kept = {}

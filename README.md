@@ -70,7 +70,7 @@ reference and the finished video, so it cannot be talked into liking the edit.
   - rapid bursts, grids of moments, captions that arrive word by word, black and white turning to colour, negatives, light leaks
 - **Movement:** shots are chosen to suit the reference's pans and energy, and slow zooms are added where it has them.
 - **Look:** each clip is colour-matched toward the reference, so mixed cameras sit together.
-- **Edits built in layers:** split screens, walls of tiles that change one by one, cards and windows that slide, grow or shrink, pictures inside pictures, people cut
+- **Edits built in layers:** split screens, walls of tiles that change one by one, cards and windows that slide, grow or shrink, a sharp picture over its own blur, photographs lying at an angle, circles and borders that uncover the next shot, pictures inside pictures, people cut
   out and laid over a colour, coloured frames, freezes, speed changes, flashes where two pictures mix.
 
 For a layered edit, ReelMatch writes down how the reference is built, then proves it: it rebuilds the reference's own frames from that description and scores how much
@@ -103,7 +103,7 @@ Copy the edit, not the creator's work: ReelMatch never puts the reference's pict
 
 ## What it can't do
 
-- Stickers, 3D, torn or glitched pictures, and effects that follow a moving body part. You get the closest simple version. In layered edits, windows that are on screen for
+- Stickers, 3D, torn or glitched pictures, and effects that follow a moving body part. You get the closest simple version. In layered edits, slanted split screens, windows that are on screen for
   only a few frames, or that hold nothing but sky or blur, can be missed, and film grain and soft glow are matched loosely.
 - Emoji in on-screen text, and scripts outside Latin and Devanagari: the bundled fonts do not have them.
 - Music, unless you ask. Edits come out silent. Ask for the reference's sound, or a song file of yours, and it is laid in with a warning: it is not yours, and apps may mute it.
