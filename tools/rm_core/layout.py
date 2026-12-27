@@ -69,10 +69,39 @@ def hard(R):
     pad = np.pad(np.clip(R, 0, 255).astype(np.uint8), ((4, 4), (0, 0), (0, 0)), "reflect" if n > 5 else "edge")
     usual = np.empty(R.shape, np.uint8)
     for t in range(n):
-        usual[t] = np.partition(pad[t:t + 9], 3, 0)[3]
-    H = (R > 13) & (R > 2.2 * usual.astype(np.float32) + 5)
+        usual[t] = np.partition(pad[t:t + 9], 2, 0)[2]
+    H = (R > 13) & ((R > 2.2 * usual.astype(np.float32) + 5) | (R > 70))
     k = np.ones((3, 3), np.uint8)
     return np.stack([cv2.morphologyEx(x.astype(np.uint8), cv2.MORPH_CLOSE, k) for x in H]).astype(bool)
+
+
+def blends(V, most=26):
+    """Stretches in which one picture turns gradually into another: [(last clean frame of the first, first clean frame of the second, share of the second per frame)]."""
+    n = len(V)
+    T = np.stack([cv2.resize(f, (32, 32), interpolation=cv2.INTER_AREA) for f in V]).astype(np.float32).reshape(n, -1)
+    found = []
+    for d in range(3, most + 1):
+        A, B = T[:n - d], T[d:]
+        D = B - A
+        size = np.abs(D).mean(1)
+        for a in np.flatnonzero(size > 9):
+            q = (D[a] * D[a]).sum()
+            mix = (T[a + 1:a + d] - A[a]) @ D[a] / q
+            if mix.min() < -.04 or mix.max() > 1.04 or np.diff(np.r_[0, mix, 1]).min() < -.03 or np.diff(np.r_[0, mix, 1]).max() > .45:
+                continue
+            left = np.abs(T[a + 1:a + d] - A[a] - mix[:, None] * D[a]).mean() / size[a]
+            soft = ((mix > .1) & (mix < .9)).mean()
+            # The ends must be steadier than the middle, or this is only a shot in motion.
+            before = np.abs(T[a] - T[max(0, a - 1)]).mean()
+            after = np.abs(T[min(n - 1, a + d + 1)] - T[a + d]).mean()
+            step = np.abs(np.diff(T[a:a + d + 1], axis=0)).mean(1)
+            if left < .22 and soft > .6 and np.median(step) > 2.2 * max(min(before, after), .4) and np.corrcoef(A[a], B[a])[0, 1] < .75:
+                found.append((left - .004 * d, int(a), int(a + d), [round(float(m), 3) for m in mix]))
+    keep = []
+    for _, a, b, mix in sorted(found):
+        if all(b <= q[0] or a >= q[1] for q in keep):
+            keep.append((a, b, mix))
+    return sorted(keep)
 
 
 def patches(H, least=.006):

@@ -90,7 +90,7 @@ class Shot:
         return V[t, y0 + margin:y1 - margin, x0 + margin:x1 - margin]
 
 
-def string_together(V, shots, fps):
+def string_together(V, shots, fps, apart=()):
     """Join runs that are one picture under different colours (flashes, negatives, black and white), and find brief inserts."""
     lanes = {}
     for s in shots:
@@ -105,7 +105,7 @@ def string_together(V, shots, fps):
         i = 0
         while i < len(lane):
             s = lane[i]
-            while i + 1 < len(lane) and lane[i + 1].start == s.end:
+            while i + 1 < len(lane) and lane[i + 1].start == s.end and s.end not in apart:
                 q = lane[i + 1]
                 mine = s.view(V, s.end - 1)
                 m, fits, strong = recolour(mine, s.view(V, q.start))
@@ -216,16 +216,16 @@ def fills(V, H, shot, fps):
 
 # ---------- marks that stay while pictures change ----------
 
-def marks(reel, shots_at, n, canvas, long=960):
+def marks(reel, shots_at, n, canvas, long=720):
     """Lettering, lines and small signs fixed on the screen: what stays put while the pictures under it change."""
-    take = np.unique(np.linspace(0, n - 1, min(n, 150)).astype(int))
+    take = np.unique(np.linspace(0, n - 1, min(n, 110)).astype(int))
     want, frames = set(take.tolist()), []
     k = min(1.0, long / max(reel.w, reel.h))
     size = media.even(reel.w * k), media.even(reel.h * k)
     for t, f in enumerate(media.read_frames(reel.info, *size, reel.info["fps"])):
         if t in want:
             g = f.astype(np.float32) @ INK
-            frames.append((g - cv2.blur(g, (17, 17))).astype(np.float16))
+            frames.append((g - cv2.blur(g, (13, 13))).astype(np.float16))
     P = np.stack(frames)
     w, h = size
     pictures = np.stack([cv2.resize(shots_at(t).astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST) for t in take]).astype(np.int32)
@@ -459,7 +459,10 @@ def read_part(draft, box, start, end, depth=0, outer=None):
     found = layout.recurring(V, layout.patches(H), H, held) + layout.always_split(V, H)
     X, Y, inner = layout.lines(V, found)
     whole_ = lambda b: [box[0] + b[0] / w * box[2], box[1] + b[1] / h * box[3], (b[2] - b[0]) / w * box[2], (b[3] - b[1]) / h * box[3]]
-    cuts = []
+    mixes = layout.blends(V)
+    cuts = [(a + b + 1) // 2 for a, b, _ in mixes]
+    for a, b, _ in mixes:
+        H[a + 1:b + 1] = False
     pieces = layout.pieces(V, H, X, Y, cuts)
     shots = [Shot(p, p.box(X, Y), (X, Y)) for p in pieces]
     alone = {}
@@ -490,7 +493,7 @@ def read_part(draft, box, start, end, depth=0, outer=None):
         for q in children:
             if q["kind"] == "media":
                 own(q["slot"], a + q["span"][0], a + q["span"][1], (x0, y0, x1, y1))
-    shots = string_together(V, kept, reel.fps)
+    shots = string_together(V, kept, reel.fps, set(cuts))
     for s in shots:
         layers += shot_layers(draft, V, H, s, start, aspect, reel.fps, depth, own)
         busy[s.start:s.end] |= len(s.cells) < (len(X) - 1) * (len(Y) - 1)
@@ -498,8 +501,7 @@ def read_part(draft, box, start, end, depth=0, outer=None):
         for m in layout.movers(V, held, busy):
             layers.append(moving_window(draft, V, m, start, aspect, own))
             draft.windows += [(start + t, whole_(m["path"][t]), "a moving window") for t in list(m["path"])[1::4]]
-    if depth == 0:
-        soften(draft, V, layers, R)
+    soften(draft, layers, mixes, start)
     return layers, owner, V
 
 
@@ -516,7 +518,7 @@ def shot_layers(draft, V, H, s, start, aspect, fps, depth, own):
     big = (s.box[2] - s.box[0]) * (s.box[3] - s.box[1]) > .2 * w * h or depth
     c = plain(s.view(V, calm))
     span = [int(s.start), int(s.end)]
-    if c is not None and s.end - s.start > 2 and plain(s.view(V, s.start)) is not None:
+    if c is not None and all(plain(s.view(V, t)) is not None for t in range(s.start, s.end)):
         return [{"kind": "paint", "fill": hexed(c), "span": span, "box": box}]
     name = draft.slot(start + s.start, start + s.end, shape, tiny(s.view(V, calm), 64).astype(np.uint8))
     own(name, s.start, s.end, s.box)
@@ -657,47 +659,27 @@ def read_nest(draft, V, H, held, nested, aspect, start, own):
     return layers
 
 
-def soften(draft, V, layers, R):
-    """Cuts that are really blends: when a middle frame is a mix of the frames around it, the two shots overlap instead."""
-    n = len(V)
-    full = sorted((l for l in layers if l.get("box") == [0, 0, 1, 1] or l.get("box") == [0.0, 0.0, 1.0, 1.0]), key=lambda l: l["span"][0])
-    for p, q in zip(full, full[1:]):
-        t = q["span"][0]
-        if p["span"][1] != t or p["kind"] == "paint" or q["kind"] == "paint" or q.get("mask") or p.get("mask"):
-            continue
-        best = None
-        for d in (4, 6, 8, 12, 16, 24):
-            a, b = t - d // 2 - 1, t + d - d // 2
-            if a <= p["span"][0] or b >= q["span"][1] - 1:
-                break
-            A, B = tiny(V[a]), tiny(V[b])
-            D = B - A
-            if np.abs(D).mean() < 6:
-                break
-            mix = [float(((tiny(V[f]) - A) * D).sum() / (D * D).sum()) for f in range(a + 1, b)]
-            left = np.mean([np.abs(tiny(V[f]) - A - D * m).mean() for f, m in zip(range(a + 1, b), mix)]) / np.abs(D).mean()
-            rising = np.mean(np.diff([0, *mix, 1]) > -.03)
-            soft = np.mean([.12 < m < .88 for m in mix])
-            if rising > .95 and left < .3 and soft > .5:
-                best = (d, a, b, mix)
-        if best:
-            d, a, b, mix = best
-            q["span"] = [a, q["span"][1]]
+def soften(draft, layers, mixes, start):
+    """Where one picture turns gradually into the next, let the two overlap."""
+    for a, b, mix in mixes:
+        t = (a + b + 1) // 2
+        for q in [l for l in layers if l.get("span", [0])[0] == t and l["kind"] in ("media", "group")]:
+            p = next((l for l in layers if l.get("span", [0, 0])[1] == t and l.get("box") == q.get("box") and l["kind"] in ("media", "group", "paint")), None)
+            if p is None or q.get("mask"):
+                continue
             shift = t - a
-            for node in (q,):
-                for key in ("time",):
-                    if key in node:
-                        node[key] = {"keys": [[k[0] + shift if k[0] else 0, *k[1:]] for k in node[key]["keys"]]}
-                for f in node.get("filters", ()):
-                    if "span" in f:
-                        f["span"] = [f["span"][0] + shift, f["span"][1] + shift]
+            q["span"] = [a, q["span"][1]]
+            for f in q.get("filters", ()):
+                if "span" in f:
+                    f["span"] = [f["span"][0] + shift, f["span"][1] + shift]
             p["span"] = [p["span"][0], b]
             slot = draft.slots.get(q.get("slot") or (q.get("children") or [{}])[0].get("slot"))
             if slot:
                 slot["start"] -= shift
                 slot["frames"] += shift
-            q["opacity"] = {"keys": [[0, 0], [b - a, 1]]}
-            draft.notes.append({"what": "blend", "frames": [a, b]})
+            keys = simplify([[0, [0.0]]] + [[i + 1, [m]] for i, m in enumerate(mix)] + [[b - a, [1.0]]], .05)
+            q["opacity"] = {"keys": [[k, min(max(v[0], 0), 1)] for k, v in keys]}
+            draft.notes.append({"what": "blend", "frames": [start + a, start + b]})
 
 
 def returns(draft):

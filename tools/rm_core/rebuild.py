@@ -58,8 +58,7 @@ class Trace:
             if n["kind"] == "media":
                 pos = scene.at(n.get("time"), u, u)
                 self.layers.append((n["slot"], pos, m @ np.diag([own[0], own[1], 1.0]), f + looks, strength, n.get("blend", "normal")))
-                if strength > .5 and n.get("blend", "normal") == "normal":
-                    self.who[shown] = len(self.layers)
+                self.who[shown] = len(self.layers) if strength >= 1 and n.get("blend", "normal") == "normal" else -2  # a mixture is nobody's clean picture
                 self.drawn |= strength < 1 or n.get("blend", "normal") != "normal"
             elif n["kind"] in ("group", "use"):
                 self._walk(plan, n["children"] if n["kind"] == "group" else plan["parts"][n["part"]], scene.inner_time(n, u), m, own, shown, f + looks, (*trail, i))
@@ -113,7 +112,7 @@ def _matrices(filters):
 def _between(A, B, va, vb, share):
     """The picture between two neighbours of a moving shot, following movement from both sides. Falls back on whichever side can see."""
     ga, gb = cv2.cvtColor(A, cv2.COLOR_BGR2GRAY), cv2.cvtColor(B, cv2.COLOR_BGR2GRAY)
-    if cv2.absdiff(ga, gb)[va & vb].mean() < 1.2 if (va & vb).any() else True:
+    if not (va & vb).any() or cv2.absdiff(ga, gb)[va & vb].mean() < 1.2:
         return np.where(va[..., None], A, B), va | vb
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
     # Outside what a neighbour can see, borrow the other one, so that flow is not drawn to false edges.
@@ -157,7 +156,7 @@ def frame(V, traces, t, by_slot, run):
         for side in (before, after):
             got, seen = None, None
             for d, q, j in side[:24 if d_still(side) else 3]:
-                if d > 8 or not undo(traces[q].layers[j][3]) or got is not None and seen[mine].mean() > .995:
+                if d > 8 or not undo(traces[q].layers[j][3]) or got is not None and mine.any() and seen[mine].mean() > .995:
                     break
                 _, p, T2, looks2, s2, b2 = traces[q].layers[j]
                 if s2 < 1 or abs(np.linalg.det(T2)) < 1e-9:
