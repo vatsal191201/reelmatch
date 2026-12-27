@@ -85,7 +85,7 @@ def blends(V, most=26):
     n = len(V)
     T = np.stack([cv2.resize(f, (32, 32), interpolation=cv2.INTER_AREA) for f in V]).astype(np.float32).reshape(n, -1)
     found = []
-    for d in range(3, most + 1):
+    for d in range(3, min(most, n - 2) + 1):
         A, B = T[:n - d], T[d:]
         D = B - A
         size = np.abs(D).mean(1)
@@ -369,6 +369,44 @@ class Piece:
         return whole and len(set(self.cells.values())) == 1
 
 
+def chapters(V, H, X, Y, least=8):
+    """Stretches of time in which the dividing lines are there, or not: [first frame, ..., last frame + 1]. One stretch when they never go away.
+
+    A line that is really there breaks the picture somewhere along it on every frame. A picture that runs on across all of them is not divided, whatever comes before or after.
+    """
+    n = len(V)
+    if len(X) * len(Y) <= 4:
+        return [0, n]
+    whole = np.zeros(n, bool)
+    for t in range(n):
+        k = [seam(V, np.array([t]), "x", X[c], Y[r] + 2, Y[r + 1] - 2)[0] for c in range(1, len(X) - 1) for r in range(len(Y) - 1)]
+        k += [seam(V, np.array([t]), "y", Y[r], X[c] + 2, X[c + 1] - 2)[0] for r in range(1, len(Y) - 1) for c in range(len(X) - 1)]
+        whole[t] = np.median(k) < 1.25 and np.percentile(k, 85) < 1.85
+    share = H.mean((1, 2))
+    edge = lambda t: t in (0, n) or share[t] > .45
+    out, t = [0], 0
+    while t < n:
+        e = t
+        while e < n and whole[e]:
+            e += 1
+        a, b = t, e
+        while a < b and not edge(a):
+            a += 1
+        while b > a and not edge(b):
+            b -= 1
+        if b - a >= least and b - a < n:
+            out += [a, b]
+        t = max(e, t) + 1
+    return sorted({*out, n})
+
+
+def another(a, b):
+    """Is this plainly a different picture, even though much of it (a pale sky, a white frame) has the same brightness?"""
+    a, b = (cv2.resize(x[..., 1], (24, 24), interpolation=cv2.INTER_AREA).astype(np.float32) for x in (a, b))
+    a, b = a - a.mean(), b - b.mean()
+    return min(a.std(), b.std()) > 8 and float((a * b).mean() / (a.std() * b.std())) < .35
+
+
 def pieces(V, H, X, Y, cuts=()):
     """Split the picture along the lines, follow each cell through time, and join cells that show one picture."""
     n = len(V)
@@ -381,7 +419,7 @@ def pieces(V, H, X, Y, cuts=()):
             share = H[:, y0 + pad:y1 - pad, x0 + pad:x1 - pad].mean((1, 2))
             at = [0]
             for t in range(1, n):
-                if (share[t] > .5 or t in cuts) and t > at[-1]:
+                if (share[t] > .5 or t in cuts or share[t] > .12 and another(*V[t - 1:t + 1, Y[r]:Y[r + 1], X[c]:X[c + 1]])) and t > at[-1]:
                     at.append(t)
             segs[r, c] = [(a, b) for a, b in zip(at, [*at[1:], n])]
     nodes = [(cell, s) for cell, ss in segs.items() for s in ss]

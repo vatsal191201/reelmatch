@@ -469,11 +469,11 @@ class Draft:
         return name
 
 
-def read_part(draft, box, start, end, depth=0, outer=None):
+def read_part(draft, box, start, end, depth=0, whole=False):
     """Layers for one part of the picture over frames start..end. Positions come out as shares of that part, frames counted from `start`."""
     reel = draft.reel
     V = reel.part(box, start, end)
-    if depth == 0:
+    if depth == 0 and not whole:
         reel.n = len(V)
     n, h, w = V.shape[:3]
     R, held, _ = layout.changes(V)
@@ -497,6 +497,15 @@ def read_part(draft, box, start, end, depth=0, outer=None):
         return layers, owner, V
     found = layout.recurring(V, layout.patches(H), H, held) + layout.always_split(V, H) + layout.grid_boxes(V, held)
     X, Y, inner = layout.lines(V, found)
+    parts = layout.chapters(V, H, X, Y) if whole is False else [0, n]
+    if len(parts) > 2:  # the picture is divided only for part of the time
+        for a, b in zip(parts, parts[1:]):
+            some, theirs, _ = read_part(draft, box, start + a, start + b, depth, whole=True)
+            for q in some:
+                q["span"] = [q["span"][0] + a, q["span"][1] + a]
+            layers += some
+            owner[a:b] = theirs
+        return layers, owner, V
     whole_ = lambda b: [box[0] + b[0] / w * box[2], box[1] + b[1] / h * box[3], (b[2] - b[0]) / w * box[2], (b[3] - b[1]) / h * box[3]]
     mixes = layout.blends(V)
     cuts = [(a + b + 1) // 2 for a, b, _ in mixes]
