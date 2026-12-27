@@ -826,18 +826,36 @@ def rounds(f, least=.12, need=.8, most=4):
     if got is None:
         return []
     I, a, out = f.astype(np.int16), np.linspace(0, 2 * np.pi, 72, endpoint=False), []
+
+    def step(x, y, r):
+        """The step in the picture all along a circle: (is any of it visible, share of it that is a clear step, how clear on average)."""
+        p = lambda q: (np.clip(np.round(y + q * np.sin(a)), 0, h - 1).astype(int), np.clip(np.round(x + q * np.cos(a)), 0, w - 1).astype(int))
+        seen = (x + r * np.cos(a) > 1) & (x + r * np.cos(a) < w - 2) & (y + r * np.sin(a) > 1) & (y + r * np.sin(a) < h - 2)
+        if seen.mean() < .4:
+            return False, 0., 0.
+        d = np.abs(I[p(r + 1.5)] - I[p(r - 1.5)]).max(1)[seen]
+        return True, float((d > 16).mean()), float(np.minimum(d, 80).mean())
     for cx, cy, r in got[0][:14]:
         best = (0, None)
         for dr in (-2, -1, 0, 1, 2):
-            p = lambda q: (np.clip(np.round(cy + q * np.sin(a)), 0, h - 1).astype(int), np.clip(np.round(cx + q * np.cos(a)), 0, w - 1).astype(int))
-            seen = (cx + r * np.cos(a) > 1) & (cx + r * np.cos(a) < w - 2) & (cy + r * np.sin(a) > 1) & (cy + r * np.sin(a) < h - 2)
-            if seen.mean() < .4:
-                continue
-            s = float((np.abs(I[p(r + dr + 1.5)] - I[p(r + dr - 1.5)]).max(1) > 16)[seen].mean())
-            best = max(best, (s, r + dr), key=lambda x: x[0])
+            ok, s, _ = step(cx, cy, r + dr)
+            if ok:
+                best = max(best, (s, r + dr), key=lambda x: x[0])
         if best[0] > need:
-            r = best[1]
-            out.append((best[0], float(cx - r), float(cy - r), float(cx + r), float(cy + r)))
+            # The first guess is a pixel or three out, differently on every frame, which looks like a shaking window. Settle on the edge itself.
+            at, size = np.float64([cx, cy, best[1]]), 1.0
+            now = step(*at)[2]
+            for _ in range(12):
+                near = [(step(*(at + size * np.array(q)))[2], tuple(at + size * np.array(q))) for q in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+                top = max(near)
+                if top[0] > now + .01:
+                    now, at = top[0], np.float64(top[1])
+                elif size == 1:
+                    size = .5
+                else:
+                    break
+            (x, y, r) = at
+            out.append((best[0], float(x - r), float(y - r), float(x + r), float(y + r)))
     return sorted(out, reverse=True)[:most]
 
 
