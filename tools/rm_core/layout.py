@@ -32,6 +32,11 @@ def bars(V):
     for i, (full, least) in enumerate(((0, .02 * w), (0, .02 * h), (w, .02 * w), (h, .02 * h))):  # a sliver is compression, not a bar
         if abs(box[i] - full) < max(least, 2):
             box[i] = full
+    # Bars are drawn: perfectly even. A sky along the top of every shot is not a bar.
+    x0, y0, x1, y1 = box
+    for i, strip in enumerate((pick[:, :, :x0], pick[:, :y0], pick[:, :, x1:], pick[:, y1:])):
+        if strip.size and (np.percentile(np.abs(strip - np.median(strip, (0, 1, 2))), 95) > 5 or strip.std((1, 2)).mean() > 2.5):
+            box[i] = (0, 0, w, h)[i]
     return tuple(box), tuple(float(c) for c in colour)
 
 
@@ -97,10 +102,17 @@ def blends(V, most=26):
             step = np.abs(np.diff(T[a:a + d + 1], axis=0)).mean(1)
             if left < .22 and soft > .6 and np.median(step) > 2.2 * max(min(before, after), .4) and np.corrcoef(A[a], B[a])[0, 1] < .75:
                 found.append((left - .004 * d, int(a), int(a + d), [round(float(m), 3) for m in mix]))
-    keep = []
+    keep, looks = [], {}
+
+    def look(t):
+        if t not in looks:
+            looks[t] = features(flat(V[t]))
+        return looks[t]
     for _, a, b, mix in sorted(found):
-        if all(b <= q[0] or a >= q[1] for q in keep):
-            keep.append((a, b, mix))
+        if len(looks) < 60 and all(b <= q[0] or a >= q[1] for q in keep):
+            got = similarity(look(a), look(b), 2.0)
+            if got is None or got[1] < 14 or got[3] < .3:  # the same scene seen a little later is movement, not a change of picture
+                keep.append((a, b, mix))
     return sorted(keep)
 
 
@@ -131,6 +143,22 @@ def seam(V, frames, axis, at, lo, hi, d=3):
     a, b, aa, bb = take(at - d), take(at + d), take(at - far), take(at + far)
     s = np.abs(a - b).mean()
     return float(s / ((np.abs(a - aa).mean() + np.abs(b - bb).mean()) / 2 + 2.5)), float(s)
+
+
+def runs_across(V, frames, axis, at, lo, hi):
+    """Do the light and dark spots along one side of a line go on along its other side? About 1 for one picture, about 0 for two. None when there is nothing to compare."""
+    F = V[frames][..., 1].astype(np.float32)
+    take = (lambda i: F[:, lo:hi, i]) if axis == "x" else (lambda i: F[:, i, lo:hi])
+    size = V.shape[2] if axis == "x" else V.shape[1]
+    if at < 3 or at + 3 >= size or hi - lo < 12:
+        return None
+    a, b = (cv2.blur((take(i) + take(i + 1)) / 2, (3, 1)) for i in (at - 3, at + 1))
+    a, b = a - a.mean(1, keepdims=True), b - b.mean(1, keepdims=True)
+    sa, sb = a.std(1), b.std(1)
+    use = np.maximum(sa, sb) > 5
+    if not use.any():
+        return None
+    return float(np.mean(((a * b).mean(1) / np.maximum(sa * sb, 9))[use]))
 
 
 def edge_line(V, frames, axis, at, lo, hi):
@@ -203,6 +231,89 @@ def always_split(V, H):
             if .08 * size < s < .92 * size and seam(V, np.linspace(0, n - 1, 8).astype(int), axis, int(s) + 1, 2, other - 2)[0] > 1.8:
                 out.append((0, 0, int(s) + 1, h, 9) if axis == "x" else (0, 0, w, int(s) + 1, 9))
     return out
+
+
+def standing(V, held):
+    """Borders that stand still while what is on either side of them moves on its own: [(axis, position, from, to)] in pixels.
+
+    A window's border is a step in the picture at exactly one place, frame after frame; the borders of things in a scene wander with the camera.
+    """
+    n, h, w = V.shape[:3]
+    pick = [t for t in range(1, n) if not held[t]]
+    pick = pick[::max(1, len(pick) // 90)]
+    if len(pick) < 8:
+        return []
+    F = V[pick].astype(np.int16)
+    out = []
+    for axis, size, other in (("x", w, h), ("y", h, w)):
+        d = np.abs(F[:, :, 2:] - F[:, :, :-2]) if axis == "x" else np.abs(F[:, 2:] - F[:, :-2])
+        d = (d.max(-1) > 9).mean(0).astype(np.float32)  # share of frames with a step over two pixels
+        d = d if axis == "x" else d.T  # rows run along the border, columns across it
+        around = np.maximum.reduce([np.roll(d, s, 1) for s in (-7, -6, -5, -4, 4, 5, 6, 7)])
+        alone = cv2.blur((np.maximum(d - around, 0) * (d > .45)).astype(np.float32), (1, 9)) > .17
+        silent = (np.maximum.reduce([d, np.roll(d, 1, 1), np.roll(d, -1, 1)]) < .55) & (around < .3)  # nothing to see on either side, so nothing against a border there
+        for p in range(5, size - 8):
+            run = alone[:, p]
+            if run.mean() < .1:
+                continue
+            sure, run = run, run | silent[:, p]
+            closed = cv2.morphologyEx(run.astype(np.uint8)[:, None], cv2.MORPH_CLOSE, np.ones((max(5, int(.09 * other)), 1), np.uint8)).ravel()
+            edges = np.flatnonzero(np.diff(np.r_[0, closed, 0]))
+            for a, b in zip(edges[::2], edges[1::2]):
+                if b - a >= .14 * other and run[a:b].mean() > .5 and sure[a:b].mean() > .4 and (b - a > .85 * other or d[a:b, p][sure[a:b]].mean() > .8):  # a part of the way across, it has to be there nearly always
+                    out.append((axis, p + 1, int(a), int(b), float(sure[a:b].mean() * (b - a) / other)))
+    keep = []
+    for q in sorted(out, key=lambda q: -q[4]):
+        if all(q[0] != k[0] or abs(q[1] - k[1]) > 4 or q[2] >= k[3] or q[3] <= k[2] for k in keep):
+            keep.append(q)
+    # Borders of tiles end at other borders. An edge that ends in the middle of nowhere belongs to the scene.
+    lim = {"x": h, "y": w}
+    while True:
+        def met(q, end):
+            if end < .05 * lim[q[0]] or end > .95 * lim[q[0]]:
+                return True
+            return any(k[0] != q[0] and abs(k[1] - end) < .05 * lim[q[0]] and k[2] - .06 * lim[k[0]] <= q[1] <= k[3] + .06 * lim[k[0]] for k in keep)
+        good = [q for q in keep if met(q, q[2]) and met(q, q[3])]
+        if len(good) == len(keep):
+            break
+        keep = good
+    frames = np.array(pick)[np.linspace(0, len(pick) - 1, min(10, len(pick))).astype(int)]
+    out = []
+    for axis, p, a, b, _ in keep:
+        k, _ = seam(V, frames, axis, p, a + 2, b - 2)
+        on = runs_across(V, frames, axis, p, a + 2, b - 2)
+        if k > 1.7 and (on is None or on < .45) and _own_way(V, frames, axis, p, a + 2, b - 2):
+            out.append((axis, p, a, b))
+    return out
+
+
+def _own_way(V, frames, axis, at, lo, hi):
+    """Do the two sides of a border move or change separately? A still camera on a still wall has straight edges too."""
+    votes = []
+    for t in frames:
+        if t < 1:
+            continue
+        d = np.abs(V[t].astype(np.int16) - V[t - 1]).max(2)
+        size = d.shape[1] if axis == "x" else d.shape[0]
+        reach = max(6, size // 16)
+        a, b = (d[lo:hi, max(0, at - reach):at - 1], d[lo:hi, at + 1:at + reach]) if axis == "x" else (d[max(0, at - reach):at - 1, lo:hi].T, d[at + 1:at + reach, lo:hi].T)
+        if max(a.mean(), b.mean()) < .8:
+            continue
+        votes.append(max(a.mean(), b.mean()))
+    return len(votes) >= 2
+
+
+def grid_boxes(V, held):
+    """The standing borders as boxes with votes, the form `lines` reads."""
+    n, h, w = V.shape[:3]
+    out = []
+    for axis, p, a, b in standing(V, held):
+        full = b - a > .8 * (h if axis == "x" else w)
+        if axis == "x":
+            out.append((0, 0 if full else a, p, h if full else b, 6))
+        else:
+            out.append((0 if full else a, 0, w if full else b, p, 6))
+    return sorted(out, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
 
 
 def lines(V, boxes):
@@ -292,7 +403,10 @@ def pieces(V, H, X, Y, cuts=()):
                     else:
                         k, dist = seam(V, frames, "y", Y[r + 1], X[c] + 2, X[c + 1] - 2)
                     twins = s == q
-                    if k < 1.75 and (dist > 5 or twins) or twins and k < 2.6:
+                    if not (k < 1.75 and (dist > 5 or twins) or twins and k < 2.6):
+                        continue
+                    on = runs_across(V, frames, *(("x", X[c + 1], Y[r] + 2, Y[r + 1] - 2) if dc else ("y", Y[r + 1], X[c] + 2, X[c + 1] - 2)))
+                    if k < 1.3 or (k < 1.75 if on is None else on > .3):
                         joins.append((k - .5 * twins, index[(r, c), s], index[other, q]))
     root = list(range(len(nodes)))
     held = {i: {nodes[i][0]: [nodes[i][1]]} for i in root}
@@ -375,7 +489,8 @@ def nests(V, held, H):
     # A new surround shows as change along the edges of the frame, on most sides at once.
     rim = np.stack([H[:, :3].mean((1, 2)), H[:, -3:].mean((1, 2)), H[:, :, :3].mean((1, 2)), H[:, :, -3:].mean((1, 2))], 1)
     likely = np.sort(rim, 1)[:, 1] > .3
-    if not likely[1:].any():
+    slow = _slow_starts(V, poses)
+    if not likely[1:].any() and not slow:
         return []
     pool = ThreadPoolExecutor(4)
     feats = {}
@@ -390,6 +505,16 @@ def nests(V, held, H):
         return feats[t].result()
     for a, b in zip(poses, poses[1:]):
         big = share[b] > .1
+        if b in slow and (now is None or b - now["start"] > 3):  # it starts so gently that the first frames alone prove nothing
+            got = similarity(features(flat(V[a])), features(flat(V[slow[b]])), 2.0)
+            if got and got[1] >= 10 and size_of(got[0]) < .93 and abs(turn_of(got[0])) < 3:
+                sides = frame_edges(V[slow[b]], got[0], w, h)
+                if len(sides) >= 2 and np.mean(sides) > 1.7:
+                    first = similarity(feat(a), feat(b))
+                    now = close(out, now, b)
+                    now = {"start": b, "M": np.vstack([first[0], [0, 0, 1]]) if first else np.eye(3), "path": {}}
+                    now["path"][b] = _box(now["M"], w, h)
+                    continue
         if now is None and not (big and likely[b]):
             continue
         got = similarity(feat(a), feat(b))
@@ -401,7 +526,7 @@ def nests(V, held, H):
         k = size_of(M)
         corners_ = cv2.transform(np.float32([[[0, 0], [w, h]]]), M)[0]
         inside = corners_[0].min() > -.03 * w and corners_[1][0] < 1.03 * w and corners_[1][1] < 1.03 * h
-        if big and .1 < k < .95 and inside and abs(turn_of(M)) < 3 and spread > .15 * min(h, w):
+        if big and .1 < k < .95 and inside and not (now is not None and any(now["start"] == q for q in slow) and b <= slow[now["start"]]) and abs(turn_of(M)) < 3 and spread > .15 * min(h, w):
             sides = frame_edges(V[b], M, w, h)
             if len(sides) >= 2 and np.mean(sides) > 1.9 and min(sides) > .9:
                 now = close(out, now, b)
@@ -416,6 +541,31 @@ def nests(V, held, H):
             now["path"][b] = _box(now["M"], w, h)
     pool.shutdown()
     close(out, now, n)
+    return out
+
+
+def _slow_starts(V, poses):
+    """Moments from which the whole picture keeps getting smaller: {first frame: a frame by which it is clearly smaller}."""
+    h, w = V.shape[1:3]
+    k = 240 / max(h, w)
+    size = max(8, round(w * k)), max(8, round(h * k))
+    G = [cv2.resize(flat(V[t]), size, interpolation=cv2.INTER_AREA) for t in poses]
+    with ThreadPoolExecutor(4) as pool:
+        S = [1.0 if m is None else size_of(m) for m in pool.map(_step, G, G[1:])]
+    out, i = {}, 0
+    while i < len(S):
+        if S[i] > .9975:
+            i += 1
+            continue
+        j, total, seen = i, 1.0, None
+        while j < len(S) and (j == i or poses[j + 1] - poses[j] <= 3) and (S[j] < .9985 or j + 1 < len(S) and S[j + 1] < .9985) and S[j] < 1.003:
+            total *= S[j]
+            j += 1
+            if total < .82 and seen is None:
+                seen = j
+        if total < .88 and j - i < 60:
+            out[poses[i + 1]] = poses[seen or j]
+        i = max(j, i + 1)
     return out
 
 
@@ -443,7 +593,7 @@ def steps(f, thr=14):
     return v, u
 
 
-def rectangles(f, least=.1, need=.8, most=10):
+def rectangles(f, least=.1, need=.72, most=10):
     """Level rectangles whose whole border is a step in the picture: [(support, x0, y0, x1, y1)]."""
     h, w = f.shape[:2]
     v, u = steps(f)
@@ -527,7 +677,7 @@ def chains(per_frame, reach, longest_gap=2):
     return done + live
 
 
-def movers(V, held, quiet, least=6):
+def movers(V, held, quiet, least=6, cuts=()):
     """Windows that travel or grow over something else. `quiet` marks frames where a card or tile already explains what happens.
 
     A window differs from an object in the scene: its border moves while the picture inside, or the picture outside, does not move with it.
@@ -544,58 +694,242 @@ def movers(V, held, quiet, least=6):
             near = {q for t in glance for q in range(t - 3, t + 4)} if len(glance) >= 2 else set()
         else:
             near = set(small)
-        for c in chains([(t, find(f) if t in near else []) for t, f in small.items()], .035 * max(size)):
+        with ThreadPoolExecutor(4) as pool:
+            boxes = list(pool.map(lambda t: find(small[t]) if t in near else [], small))
+        found = []
+        for c in chains(list(zip(small, boxes)), .035 * max(size)):
+            parts = {}
+            for t in c:  # when everything changes at once, whatever is there afterwards is something else
+                parts.setdefault(bisect.bisect_right(cuts, t), {})[t] = c[t]
+            found += parts.values()
+        for c in found:
             ts = sorted(c)
             if len(ts) < least:
                 continue
             B = np.float64([c[t][1:] for t in ts])
-            travel = np.ptp(B, 0).max() / max(size)
-            if travel < .04:
+            if np.ptp(B, 0).max() / max(size) < .04:
                 continue
             rough = np.abs(np.diff(B, 2, axis=0)).max(1) if len(B) > 2 else np.zeros(1)
             if np.median(rough) > .012 * max(size):
                 continue
-            proof = []
-            for a, b in zip(ts, ts[1:]):
-                if b not in grey or a not in grey or np.abs(np.subtract(c[a][1:], c[b][1:])).max() < 1:
-                    continue
-                proof.append(_apart(grey[a], grey[b], c[a][1:], c[b][1:], shape))
-            proof = [p for p in proof if p is not None]
-            if len(proof) < 3 or np.mean(proof) < .6:
+            if shape == "ellipse" and _even(small, c, ts):  # a ball or the sun, not a window
                 continue
-            out.append({"shape": shape, "start": ts[0], "end": ts[-1] + 1, "support": float(np.mean([c[t][0] for t in ts])), "proof": float(np.mean(proof)),
-                        "path": {t: _finer(V[t], [v / k for v in c[t][1:]], shape) for t in ts}})
-    out.sort(key=lambda m: -(m["support"] * len(m["path"]) ** .5 * m["proof"]))
+            inside, outside = _goes_along(grey, c, ts, shape)
+            known = [v for v in (inside, outside) if v is not None]
+            if inside is None or min(known) > .3:  # nothing to follow inside is a flat patch of the scene, not a picture
+                continue
+            if shape == "rect" and not _cuts_through(V, c, ts, k):
+                continue
+            c = _extend(small, _widen(small, c) if shape == "rect" else c, shape, .55 if shape == "rect" else .85, cuts)
+            out.append({"shape": shape, "start": min(c), "end": max(c) + 1, "support": float(np.mean([c[t][0] for t in ts])), "along": inside is not None and inside > .5,
+                        "area": float(np.median((B[:, 2] - B[:, 0]) * (B[:, 3] - B[:, 1]))) / (size[0] * size[1]), "inside": inside or 0,
+                        "path": {t: _finer(V[t], [v / k for v in c[t][1:]], shape) for t in sorted(c)}})
+    out.sort(key=lambda m: -(m["support"] ** 2 * len(m["path"]) ** .5 * (1 + m["inside"]) * (.2 + m["area"] ** .5)))
     keep = []
     for m in out:
-        same = lambda q: [np.abs(np.subtract(m["path"][t], q["path"][t])).max() for t in m["path"] if t in q["path"]]
-        clash = lambda q: any(sum(abs(m["path"][t][i] - q["path"][t][i]) < .02 * w for i in range(4)) >= 2 for t in m["path"] if t in q["path"])
-        if all(not same(q) or not clash(q) for q in keep):
+        def clash(q):
+            """Boxes that share borders, or lie on each other, are one window seen twice."""
+            both = [t for t in m["path"] if t in q["path"]]
+            if not both:
+                return False
+            hits = 0
+            for t in both:
+                a, b = m["path"][t], q["path"][t]
+                shared = sum(min(abs(a[i] - b[i % 2]), abs(a[i] - b[i % 2 + 2])) < .02 * max(w, h) for i in range(4) if 2 < a[i] < (w, h)[i % 2] - 2)
+                i = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+                area = lambda r: max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+                hits += shared >= 1 or i > .5 * min(area(a), area(b))
+            return hits > .3 * len(both)
+        if not any(clash(q) for q in keep):
             keep.append(m)
         if len(keep) >= 6:
             break
     return keep
 
 
-def _apart(ga, gb, a, b, shape):
-    """1 when the border moved but the picture just inside or just outside it did not go along."""
-    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST)
-    fl = dis.calc(ga, gb, None)
-    h, w = ga.shape
-    moved, votes = np.subtract(b, a), []
-    for side in range(4):
-        if abs(moved[side]) < .8 or a[side] < 3 or a[side] > (w if side % 2 == 0 else h) - 4:
+def _step(ga, gb):
+    """How the picture as a whole goes from one frame to the next, from its corners: 2x3 matrix or None."""
+    p = cv2.goodFeaturesToTrack(ga, 200, .01, 5)
+    if p is None or len(p) < 12:
+        return None
+    q, ok, _ = cv2.calcOpticalFlowPyrLK(ga, gb, p, None, winSize=(15, 15), maxLevel=3)
+    ok = ok.ravel() > 0
+    if ok.sum() < 12:
+        return None
+    M, good = cv2.estimateAffinePartial2D(p[ok], q[ok], ransacReprojThreshold=.7)
+    return M if M is not None and good.sum() > .3 * ok.sum() else None
+
+
+def _goes_along(grey, c, ts, shape):
+    """How many of the picture's own points move the way the border does: (share inside, share outside), None where there is nothing to follow."""
+    votes = {True: [], False: []}
+    a = ts[0]
+    for b in ts[1:]:
+        p, q = np.float64(c[a][1:]), np.float64(c[b][1:])
+        far = np.abs(q - p).max()
+        if far < 2.5:
+            if b - a > 8:
+                a = b
             continue
-        x0, y0, x1, y1 = (int(round(v)) for v in a)
-        for sign in (-1, 1):
-            i = int(round(a[side])) + sign * 6
-            if side % 2 == 0:
-                strip = fl[max(0, y0 + 4):min(h, y1 - 4), min(max(i - 2, 0), w - 1):max(1, min(i + 3, w)), 0]
-            else:
-                strip = fl[min(max(i - 2, 0), h - 1):max(1, min(i + 3, h)), max(0, x0 + 4):min(w, x1 - 4), 1]
-            if strip.size:
-                votes.append(abs(float(np.median(strip)) - moved[side]) > .5 * abs(moved[side]))
-    return None if not votes else float(any(votes))
+        ga, gb = grey[a], grey[b]
+        h, w = ga.shape
+        # Sides that rest on the edge of the frame say nothing about where the window goes.
+        free = [2 < v < lim - 3 for v, lim in zip(p, (w, h, w, h))]
+        pts = cv2.goodFeaturesToTrack(ga, 260, .006, 4)
+        if pts is not None and any(free):
+            got, ok, _ = cv2.calcOpticalFlowPyrLK(ga, gb, pts, None, winSize=(13, 13), maxLevel=3)
+            back, ok2, _ = cv2.calcOpticalFlowPyrLK(gb, ga, got, None, winSize=(13, 13), maxLevel=3)
+            pts, got, back = pts[:, 0], got[:, 0], back[:, 0]
+            good = (ok.ravel() > 0) & (ok2.ravel() > 0) & (np.abs(pts - back).max(1) < 1)
+            for x in (0, 1):  # across, then down
+                sides = [i for i in (x, x + 2) if free[i]]
+                if not sides:
+                    continue
+                if len(sides) == 2:
+                    want = q[x] + (pts[:, x] - p[x]) * (q[x + 2] - q[x]) / max(p[x + 2] - p[x], 1) - pts[:, x]
+                else:
+                    want = np.full(len(pts), q[sides[0]] - p[sides[0]])
+                near = np.where(np.abs(pts[:, x] - p[sides[0]]) <= np.abs(pts[:, x] - p[sides[-1]]), q[sides[0]] - p[sides[0]], q[sides[-1]] - p[sides[-1]])  # outside, the closest border counts
+                m = got[:, x] - pts[:, x]
+                fits, fits_out = (np.abs(m - g) < .3 * np.abs(g) + .5 for g in (want, near))
+                if shape == "ellipse":
+                    d = np.hypot(pts[:, 0] - (p[0] + p[2]) / 2, pts[:, 1] - (p[1] + p[3]) / 2) / max((p[2] - p[0]) / 2, 1)
+                    in_, out_ = d < .85, (d > 1.15) & (d < 2.2)
+                else:
+                    in_ = (pts[:, 0] > p[0] + 4) & (pts[:, 0] < p[2] - 4) & (pts[:, 1] > p[1] + 4) & (pts[:, 1] < p[3] - 4)
+                    out_ = (pts[:, 0] < p[0] - 4) | (pts[:, 0] > p[2] + 4) | (pts[:, 1] < p[1] - 4) | (pts[:, 1] > p[3] + 4)
+                for side, here, g, f in ((True, in_, want, fits), (False, out_, near, fits_out)):
+                    here = here & (np.abs(g) > 1.5)
+                    if here.sum() >= 5 and (here & good).sum() >= 3:
+                        votes[side].append(float(f[here & good].mean()))
+        a = b
+    return tuple(float(np.mean(votes[s])) if len(votes[s]) >= 2 else None for s in (True, False))
+
+
+def _cuts_through(V, c, ts, k):
+    """Does the picture really stop at the moving borders? A wave or a row of windows makes a line too, but goes on beyond it."""
+    h, w = V.shape[1:3]
+    span = np.ptp(np.float64([c[t][1:] for t in ts]), 0)
+    votes = []
+    for t in [ts[i] for i in np.unique(np.linspace(1, len(ts) - 2, 8).astype(int))]:
+        b = [v / k for v in c[t][1:]]
+        for i in np.flatnonzero(span > .5 * span.max()):
+            lim = (w, h)[i % 2]
+            if not 6 < b[i] < lim - 7:
+                continue
+            lo, hi = (b[1], b[3]) if i % 2 == 0 else (b[0], b[2])
+            lo, hi = max(0, int(lo) + 3), min((h, w)[i % 2], int(hi) - 3)
+            if hi - lo < 12:
+                continue
+            q, _ = seam(V, [t], "x" if i % 2 == 0 else "y", int(round(b[i])), lo, hi, 4)
+            on = runs_across(V, [t], "x" if i % 2 == 0 else "y", int(round(b[i])), lo, hi)
+            votes.append(q > 2.6 or q > 1.6 and (on is None or on < .5))
+    return len(votes) >= 2 and np.mean(votes) > .6
+
+
+def _even(small, c, ts):
+    out = []
+    for t in ts[::3]:
+        x0, y0, x1, y1 = c[t][1:]
+        cx, cy, r = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2 * .6
+        p = flat(small[t])[max(0, int(cy - r)):max(1, int(cy + r)), max(0, int(cx - r)):max(1, int(cx + r))]
+        out.append(p.std() if p.size else 0)
+    return np.median(out) < 7
+
+
+def _widen(small, c):
+    """A window that reaches the edge of the frame is easily cut short by a line inside its picture. Where its borders run on to the edge, so does the window."""
+    ts = sorted(c)
+    pick = [ts[i] for i in np.unique(np.linspace(0, len(ts) - 1, 9).astype(int))]
+    h, w = small[ts[0]].shape[:2]
+    out = {t: list(b) for t, b in c.items()}
+    for i in range(4):  # left, top, right, bottom of (support, x0, y0, x1, y1)
+        lim = (w, h)[i % 2]
+        votes = []
+        for t in pick:
+            I, b = small[t].astype(np.int16), [int(round(v)) for v in out[t][1:]]
+            lo, hi = (0, b[i]) if i < 2 else (b[i], lim)
+            if hi - lo < 5:
+                continue
+            for j in ((1, 3) if i % 2 == 0 else (0, 2)):
+                p = b[j]
+                if not 2 < p < (w, h)[j % 2] - 3:
+                    continue
+                d = max((float((np.abs(I[p + e + 1, lo:hi] - I[p + e - 1, lo:hi]).max(-1) > 10).mean()) if i % 2 == 0 else float((np.abs(I[lo:hi, p + e + 1] - I[lo:hi, p + e - 1]).max(-1) > 10).mean())) for e in (-1, 0, 1))
+                votes.append(d)
+        if len(votes) >= 3 and np.median(votes) > .5:
+            for t in out:
+                out[t][i + 1] = 0 if i < 2 else lim - 1
+    return {t: tuple(b) for t, b in out.items()}
+
+
+def _extend(small, c, shape, need=.55, cuts=()):
+    """Follow a window past the first and last frame on which it was plain to see: until it has left, or its border is no longer there."""
+    c, all_ = dict(c), sorted(small)
+    for way in (1, -1):
+        misses = 0
+        ts = sorted(c)
+        spots = [t for t in (all_ if way > 0 else all_[::-1]) if (t - ts[-1] if way > 0 else ts[0] - t) > 0]
+        for t in spots:
+            known = sorted(c, reverse=way > 0)
+            last = np.float64(c[known[0]][1:])
+            if abs(t - known[0]) > 4 or bisect.bisect_right(cuts, t) != bisect.bisect_right(cuts, known[0]):
+                break
+            v = (last - np.float64(c[known[2]][1:])) / (known[0] - known[2]) if len(known) > 2 else np.zeros(4)
+            got = _refit(small[t], last + v * (t - known[0]), shape)
+            if got is None or got[0] < need:
+                misses += 1
+                if misses > 2:
+                    break
+                continue
+            misses = 0
+            c[t] = got
+    return c
+
+
+def _refit(f, box, shape, reach=5):
+    """The border nearest to where it is expected on one frame: (support, box)."""
+    h, w = f.shape[:2]
+    I = f.astype(np.int16)
+    if shape == "ellipse":
+        a = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+        cx, cy, r = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, (box[2] - box[0]) / 2
+        best = (0, None)
+        for dx in range(-4, 5, 2):
+            for dy in range(-4, 5, 2):
+                for dr in (-3, -2, -1, 0, 1, 2, 3):
+                    q = r + dr
+                    if q < 3:
+                        continue
+                    x, y = cx + dx + np.cos(a) * q, cy + dy + np.sin(a) * q
+                    seen = (x > 2) & (x < w - 3) & (y > 2) & (y < h - 3)
+                    if seen.mean() < .3:
+                        continue
+                    at = lambda e: (np.clip(np.round(cy + dy + (q + e) * np.sin(a)), 0, h - 1).astype(int), np.clip(np.round(cx + dx + (q + e) * np.cos(a)), 0, w - 1).astype(int))
+                    s = float((np.abs(I[at(1.5)] - I[at(-1.5)]).max(1) > 14)[seen].mean())
+                    if s > best[0]:
+                        best = (s, (cx + dx - q, cy + dy - q, cx + dx + q, cy + dy + q))
+        return None if best[1] is None else (best[0], *map(float, best[1]))
+    out, support = list(np.clip(box, 0, [w, h, w, h])), []
+    if out[2] - out[0] < 4 or out[3] - out[1] < 4:
+        return None
+    x0, y0, x1, y1 = (int(round(v)) for v in out)
+    for i in range(4):
+        lim = (w, h)[i % 2]
+        if box[i] < 2 or box[i] > lim - 3:
+            out[i] = 0.0 if i < 2 else float(lim - 1)
+            continue
+        best = (0, None)
+        for p in range(max(2, int(box[i]) - reach), min(lim - 2, int(box[i]) + reach + 1)):
+            d = np.abs(I[y0 + 1:max(y0 + 2, y1 - 1), p + 1] - I[y0 + 1:max(y0 + 2, y1 - 1), p - 1]) if i % 2 == 0 else np.abs(I[p + 1, x0 + 1:max(x0 + 2, x1 - 1)] - I[p - 1, x0 + 1:max(x0 + 2, x1 - 1)])
+            s = float((d.max(-1) > 14).mean()) - .004 * abs(p - box[i])
+            if s > best[0]:
+                best = (s, p)
+        if best[1] is None:
+            return None
+        out[i] = float(best[1])
+        support.append(best[0])
+    return (min(support), *map(float, out)) if support else None
 
 
 def _finer(f, box, shape):

@@ -350,7 +350,7 @@ def fill(plan, clips, topic=None, only=None):
                 px, py = (look["px"] - frame[0]) / fw + .5, (look["py"] - look["size"] * .35 - frame[1]) / fh + .5
                 s -= .5 * (x - .03 < px < x + w + .03 and y - .03 < py < y + h + .03)
             near = [t["shots"][j]["clip"]["path"] for j in range(max(0, i - 8), min(len(t["shots"]), i + 9)) if j != i and t["shots"][j].get("clip")]
-            s -= .3 * (o["path"] in near)
+            s -= .3 * (o["path"] in near) + 3 * max(0, .4 - (o["quality"] or 0))  # good footage twice beats bad footage once
             if best is None or s > best[0]:
                 best = (s, o, frame)
         _, o, frame = best

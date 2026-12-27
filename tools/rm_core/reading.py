@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
-from . import cli, layout, media
+from . import cli, layout, media, scene
 
 LONG = 480  # long side of the picture most measurements are made on
 INK = np.float32([.114, .587, .299])
@@ -203,12 +203,21 @@ def fills(V, H, shot, fps):
                 hit["masks"][t] = m
             else:
                 open_.append({"start": t, "end": t + 1, "color": c.astype(np.float32), "mask": m, "masks": {t: m}, "box": shot.box})
+    big = [o for o in open_ if np.mean([m.mean() for m in o["masks"].values()]) > .006 and o["end"] - o["start"] >= 4]
+    colourful = max((sum(o["start"] <= t < o["end"] for o in big) for t in range(shot.start, shot.end)), default=0) > 2  # a scene full of flat colours is just that
     for o in open_:
         a = o["start"]
+        if colourful or np.mean([m.mean() for m in o["masks"].values()]) < .006:
+            continue
         long = o["end"] - a
         # A lamp or a white wall is there from the first frame to the last. A painted shape arrives on its own, or is far too even and vivid to be real.
         sudden = a > shot.start + 1 and like(V[a - 1, y0:y1, x0:x1][o["masks"][a]][:, None], V[a, y0:y1, x0:x1][o["masks"][a]][:, None]) < .5 and np.abs(V[a - 1, y0:y1, x0:x1][o["masks"][a]].astype(np.float32).mean(0) - o["color"]).max() > 45
-        vivid = o["color"].max() - o["color"].min() > 150 and np.mean([m.mean() for m in o["masks"].values()]) > .02 and long > .8 * (shot.end - shot.start)
+        m = o["masks"][sorted(o["masks"])[len(o["masks"]) // 2]]
+        ys, xs = np.nonzero(m)
+        shaped = m.sum() < .8 * (np.ptp(ys) + 1) * (np.ptp(xs) + 1)  # a person or a palm; not a painted wall or a sign
+        grown_ = m.sum() > .3 * max(q.sum() for q in o["masks"].values())
+        sudden = sudden and o["masks"][a].sum() > .4 * m.sum() and grown_
+        vivid = shaped and o["color"].max() - o["color"].min() > 150 and np.mean([m.mean() for m in o["masks"].values()]) > .02 and long > .8 * (shot.end - shot.start)
         if (sudden and long < 1.5 * fps) or vivid and long >= 3:
             out.append(o)
     return out
@@ -382,8 +391,9 @@ def movement(V, shot, fps):
             keys = simplify([[i, [round(float(v), 4)]] for i, v in enumerate(smooth(g) if b - a > 9 else g)], .02)
             out["scale"] = {"keys": [[i, v[0]] for i, v in keys]}
     # Stillness inside a moving shot is a freeze.
-    still = np.array([np.abs(V[t, y0:y1:3, x0:x1:3].astype(np.int16) - V[t - 1, y0:y1:3, x0:x1:3]).mean() for t in range(a + 1, b)])
-    quiet = still < max(.45, .12 * np.median(still[still > .45]) if (still > .45).any() else 0)
+    blocks = lambda t: cv2.resize(cv2.absdiff(V[t, y0:y1, x0:x1], V[t - 1, y0:y1, x0:x1]).max(2), (12, 12), interpolation=cv2.INTER_AREA)
+    still = np.array([float(np.percentile(blocks(t), 70)) for t in range(a + 1, b)])  # something small may change over a frozen picture
+    quiet = still < max(.6, .12 * np.median(still[still > .6]) if (still > .6).any() else 0)
     if .1 < quiet.mean() < .95:
         runs, s = [], None
         for i, q in enumerate([*quiet, False]):
@@ -440,6 +450,7 @@ def read_part(draft, box, start, end, depth=0, outer=None):
     n, h, w = V.shape[:3]
     R, held, _ = layout.changes(V)
     H = layout.hard(R)
+    whole_change = H.mean((1, 2))
     aspect = box[2] * reel.w / (box[3] * reel.h)
     owner = np.zeros((n, 45, 80), np.int32)  # which picture covers what, for telling marks from scenery
 
@@ -456,7 +467,7 @@ def read_part(draft, box, start, end, depth=0, outer=None):
             p = q["path"][t]
             draft.windows.append((start + t, [box[0] + p[0] * box[2], box[1] + p[1] * box[3], p[2] * box[2], p[3] * box[3]], "a picture inside a picture"))
         return layers, owner, V
-    found = layout.recurring(V, layout.patches(H), H, held) + layout.always_split(V, H)
+    found = layout.recurring(V, layout.patches(H), H, held) + layout.always_split(V, H) + layout.grid_boxes(V, held)
     X, Y, inner = layout.lines(V, found)
     whole_ = lambda b: [box[0] + b[0] / w * box[2], box[1] + b[1] / h * box[3], (b[2] - b[0]) / w * box[2], (b[3] - b[1]) / h * box[3]]
     mixes = layout.blends(V)
@@ -498,11 +509,32 @@ def read_part(draft, box, start, end, depth=0, outer=None):
         layers += shot_layers(draft, V, H, s, start, aspect, reel.fps, depth, own)
         busy[s.start:s.end] |= len(s.cells) < (len(X) - 1) * (len(Y) - 1)
     if depth == 0 or h * w > 40000:
-        for m in layout.movers(V, held, busy):
+        for m in layout.movers(V, held, busy, cuts=[t for t in range(1, n) if whole_change[t] > .8]):
             layers.append(moving_window(draft, V, m, start, aspect, own))
             draft.windows += [(start + t, whole_(m["path"][t]), "a moving window") for t in list(m["path"])[1::4]]
+        layers = [q for q in layers if not str(q.get("id", "")).startswith("fill") or not carried_in(draft, q, layers, w, h, start)]
     soften(draft, layers, mixes, start)
     return layers, owner, V
+
+
+def carried_in(draft, fill, layers, w, h, start):
+    """A coloured thing that arrives with a moving window belongs to the picture in it."""
+    masks, hits = draft.masks.get(fill["id"], {}), []
+    for t, m in masks.items():
+        ys, xs = np.nonzero(m)
+        cx, cy = xs.mean() / m.shape[1], ys.mean() / m.shape[0]
+        inside = False
+        for q in layers:
+            box = q.get("box") if scene.moving(q.get("box")) else ((q.get("mask") or {}).get("node") or {}).get("box")
+            if q["kind"] == "media" and scene.moving(box) and q["span"][0] <= t - start < q["span"][1]:
+                b = scene.at(box, t - start - q["span"][0])
+                inside |= b[0] < cx < b[0] + b[2] and b[1] < cy < b[1] + b[3]
+        hits.append(inside)
+    if hits and np.mean(hits) > .6:
+        draft.masks.pop(fill["id"], None)
+        draft.notes = [q for q in draft.notes if not (q["what"] == "fill" and q["frames"][0] == start + fill["span"][0] and q["frames"][1] == start + fill["span"][1])]
+        return True
+    return False
 
 
 def shares(b, w, h):
@@ -593,7 +625,7 @@ def moving_window(draft, V, m, start, aspect, own):
     x0, y0, x1, y1 = (int(round(v)) for v in m["path"][t])
     pic = V[t, max(0, y0):max(1, y1), max(0, x0):max(1, x1)]
     name = draft.slot(start + a, start + b, aspect * path[t][2] / max(path[t][3], 1e-6), pic)
-    along = carried(V, m)
+    along = m["along"]
     draft.notes.append({"what": "moving window", "frames": [start + a, start + b], "shape": m["shape"], "picture_moves_with_it": along})
     round_ = {"kind": "paint", "shape": "ellipse"}
     if along:
@@ -602,26 +634,6 @@ def moving_window(draft, V, m, start, aspect, own):
             node["mask"] = {"node": round_}
         return node
     return {"kind": "media", "slot": name, "span": [a, b], "mask": {"node": {"kind": "paint", "shape": m["shape"], "box": keys}}}
-
-
-def carried(V, m):
-    """Does the picture inside a moving window travel with it, or does the window slide over a picture that stays?"""
-    ts = sorted(m["path"])
-    votes = []
-    for a, b in zip(ts, ts[2:]):
-        p, q = np.float64(m["path"][a]), np.float64(m["path"][b])
-        shift = ((q - p)[:2] + (q - p)[2:]) / 2
-        if np.abs(shift).max() < 1.5:
-            continue
-        x0, y0, x1, y1 = np.r_[np.maximum(p[:2], q[:2]), np.minimum(p[2:], q[2:])].astype(int) + (4, 4, -4, -4)
-        if x1 - x0 < 16 or y1 - y0 < 16 or x0 < 0 or y0 < 0:
-            continue
-        ga, gb = layout.flat(V[a]), layout.flat(V[b])
-        still = np.abs(ga[y0:y1, x0:x1].astype(np.int16) - gb[y0:y1, x0:x1]).mean()
-        M = np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]])
-        moved = np.abs(ga[y0:y1, x0:x1].astype(np.int16) - cv2.warpAffine(gb, M, gb.shape[::-1], borderMode=cv2.BORDER_REPLICATE)[y0:y1, x0:x1]).mean()
-        votes.append(moved < still)
-    return bool(np.mean(votes) > .5) if votes else True
 
 
 def read_nest(draft, V, H, held, nested, aspect, start, own):
