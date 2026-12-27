@@ -47,13 +47,18 @@ def words_on_heads(plan, frames):
     items = [(t["reference_text"], t) for t in plan["texts"]]
     items += [(w["reference_text"], w) for e in plan["effects"] if e["type"] == "word_captions" for w in e["words"]]
     items += [(e["reference_text"], e) for e in plan["effects"] if e["type"] == "title" and not e["behind"]]
+    # Finding people is the slow part, so each frame is searched once. A wall of tiles can carry a label per tile: those share a fixed set of frames.
+    found, step = {}, max(1, round(max((t["end_frame"] for _, t in items), default=0) / 120)) if len(items) > 20 else 1
     for words, t in items:
         a, b = t["start_frame"], t["end_frame"]
-        for k in np.unique(np.linspace(a, b - 1, max(2, min(7, (b - a) // 5))).astype(int)):
+        when = np.linspace(a, b - 1, max(2, min(7, (b - a) // 5))).astype(int)
+        for k in np.unique(np.clip(np.round(when / step).astype(int) * step, a, b - 1)):
             f = frames[int(k)]
+            if k not in found:
+                found[k] = heads(f)
             h, w = f.shape[:2]
             x0, x1, y0, y1 = (t["x"] - t["w"] / 2) * w, (t["x"] + t["w"] / 2) * w, (t["y"] - t["h"] / 2) * h, (t["y"] + t["h"] / 2) * h
-            for hx0, hy0, hx1, hy1, _ in heads(f):
+            for hx0, hy0, hx1, hy1, _ in found[k]:
                 across, down = min(x1, hx1) - max(x0, hx0), min(y1, hy1) - max(y0, hy0)
                 if across > .3 * (hx1 - hx0) and down > .18 * min(hy1 - hy0, y1 - y0) and down > 2:
                     seen.append({"words": words, "frame": int(k)})

@@ -61,6 +61,18 @@ def test_words_over_a_head_fail_but_a_title_behind_it_does_not(reel, monkeypatch
     assert judged(reel, monkeypatch, [look(SEA)] * 10, boxes=person)["verdict"] == "pass"
 
 
+def test_a_wall_full_of_labels_searches_each_frame_once(reel, monkeypatch):
+    """Dozens of labels on screen together once meant dozens of searches of the same frame, and the review never ended."""
+    person = [(300, 150, 420, 530)]
+    reel["texts"] = [{"reference_text": f"tile {i}", "start_frame": i % 40, "end_frame": 250 - i % 30, "x": .1 + .8 * (i % 9) / 8, "y": .9, "w": .08, "h": .03, "color": "#ffffff"} for i in range(90)]
+    reel["texts"].append({"reference_text": "here we are", "start_frame": 30, "end_frame": 60, "x": .5, "y": .33, "w": .5, "h": .07, "color": "#ffffff"})
+    calls = []
+    looked = review.heads
+    monkeypatch.setattr(review, "heads", lambda f: calls.append(1) or looked(f))
+    r = judged(reel, monkeypatch, [look(SEA)] * 10, boxes=person)
+    assert len(calls) <= 250 and sum("head" in f for f in r["must_fix"]) == 1
+
+
 def test_faint_words_fail(reel, monkeypatch):
     reel["texts"] = [{"reference_text": "hello", "start_frame": 0, "end_frame": 60, "x": .5, "y": .5, "w": .4, "h": .1, "color": "#ffffff"}]
     pale = np.full((540, 720, 3), 190, np.uint8)

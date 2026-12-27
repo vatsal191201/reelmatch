@@ -99,6 +99,8 @@ Copy the edit, not the creator's work: ReelMatch never puts the reference's pict
 - **Titles** go behind what is nearer the camera. Fine hair and thin railings are approximate.
 - **Word-by-word captions:** in a hard test (a lyric video) it caught about two words in three. Mixed fonts within a line are matched loosely. Claude fills gaps by eye.
 - **Grids** are found and refilled, but a silhouette or effect laid over a grid can be missed.
+- **Layered edits** vary. Tiles, cards and strips read well. Two things are often misread: the moment a new strip slides in over another, and objects that
+  appear one by one in the same shot, which can come out as flat shapes. Claude is shown these places and corrects them by eye.
 - **Light leaks** were only ever tested on painted video.
 
 ## What it can't do
