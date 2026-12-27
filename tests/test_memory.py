@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+import layered
 import pytest
 from conftest import ROOT
 from synth import Scene, make_clip, make_reel
@@ -75,3 +76,17 @@ def test_a_fifteen_second_reel_stays_under_2_gb(tmp_path):
                    "log-level=error:keyint=60:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc", tmp_path / "clips" / f"c{i}.mov"])
     assert peak("index_clips", tmp_path / "clips", "--project", "p", projects=tmp_path) < LIMIT
     assert peak("assemble", "--project", "p", "--title", "RIVER", projects=tmp_path) < LIMIT
+
+
+def test_an_edit_made_of_layers_stays_under_4_gb(tmp_path):
+    """A full-size split screen with a new picture every few frames, filled from phone clips."""
+    layered.write(tmp_path / "ref.mp4", "tiles", size=(1920, 1080))
+    assert peak("analyze_reference", tmp_path / "ref.mp4", "--project", "p", projects=tmp_path) < 4000
+    assert peak("recipe", "--project", "p", projects=tmp_path) < 4000
+    (tmp_path / "clips").mkdir()
+    for i, k in enumerate(("hills", "city", "sea", "hills")):
+        make_clip(tmp_path / f"c{i}.mp4", Scene(k, "day", i, (2000, 1400)), 6, (1920, 1080), "30")
+        media.run(["ffmpeg", "-v", "error", "-y", "-i", tmp_path / f"c{i}.mp4", "-vf", "scale=3840:2160,fps=60,format=yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+                   "log-level=error:keyint=60:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc", tmp_path / "clips" / f"c{i}.mov"])
+    assert peak("index_clips", tmp_path / "clips", "--project", "p", projects=tmp_path) < 4000
+    assert peak("assemble", "--project", "p", projects=tmp_path) < 4000

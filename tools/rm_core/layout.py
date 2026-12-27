@@ -369,6 +369,48 @@ class Piece:
         return whole and len(set(self.cells.values())) == 1
 
 
+def real_lines(V, H, X, Y, sure=(), run=15):
+    """Keep only dividing lines that visibly break the picture for a stretch of time, and where one side changes while the other goes on.
+
+    A camera swinging about leaves changes along lines that are nowhere in the picture, and a door frame is a line on which nothing is divided. Lines of the boxes in `sure` stay.
+    """
+    n = len(V)
+    step = 1 + n // 900
+    at = np.arange(0, n, step)
+    run = max(3, min(run, n // 3) // step)
+
+    def holds(axis, line, others):
+        i, j = (0, 2) if axis == "x" else (1, 3)
+        if any(min(abs(b[i] - line), abs(b[j] - line)) <= 5 for b in sure):
+            return True
+        on, apart = np.zeros(len(at), bool), np.zeros(n, bool)
+        m = line // BLOCK
+        for a, b in zip(others, others[1:]):
+            a, b = a // BLOCK + 1, max(a // BLOCK + 2, b // BLOCK - 1)
+            one, two = (H[:, a:b, max(0, m - 4):m - 1], H[:, a:b, m + 2:m + 5]) if axis == "x" else (H[:, max(0, m - 4):m - 1, a:b], H[:, m + 2:m + 5, a:b])
+            if one.size and two.size:
+                one, two = one.mean((1, 2)), two.mean((1, 2))
+                apart |= [hi > .8 and lo < .05 and seam(V, np.array([t]), axis, line, a * BLOCK, b * BLOCK)[0] > 1.8
+                          for t, (hi, lo) in enumerate(zip(np.maximum(one, two), np.minimum(one, two)))]
+        for a, b in zip(others, others[1:]):
+            for i, t in enumerate(at):
+                if not on[i]:
+                    k, d = seam(V, np.array([t]), axis, line, a + 2, b - 2)
+                    if k > 2.2 and d > 8:  # along most of its length, not just where something in the scene has an edge
+                        F = (V[t, a + 2:b - 2] if axis == "x" else V[t, :, a + 2:b - 2].swapaxes(0, 1)).astype(np.int16)
+                        on[i] = (np.abs(F[:, line - 3] - F[:, line + 3]).max(1) > 10).mean() > .6
+        if len(on) < run:
+            return False
+        runs = np.flatnonzero(np.convolve(on, np.ones(run), "valid") >= .8 * run)
+        return any(apart[max(0, at[r] - 2):at[r + run - 1] + 3].any() for r in runs)
+    while True:  # a line that goes takes with it the short stretches it made of the others
+        was = X, Y
+        X = [v for v in X if v in (X[0], X[-1]) or holds("x", v, Y)]
+        Y = [v for v in Y if v in (Y[0], Y[-1]) or holds("y", v, X)]
+        if (X, Y) == was:
+            return X, Y
+
+
 def chapters(V, H, X, Y, least=8):
     """Stretches of time in which the dividing lines are there, or not: [first frame, ..., last frame + 1]. One stretch when they never go away.
 
@@ -758,7 +800,11 @@ def movers(V, held, quiet, least=6, cuts=()):
                 continue
             if shape == "rect" and not _cuts_through(V, c, ts, k):
                 continue
+            if shape == "ellipse" and _a_face(V, c, k):
+                continue
             c = _extend(small, _widen(small, c) if shape == "rect" else c, shape, .55 if shape == "rect" else .85, cuts)
+            if shape == "rect" and _in_a_corner(c, *size):
+                continue
             out.append({"shape": shape, "start": min(c), "end": max(c) + 1, "support": float(np.mean([c[t][0] for t in ts])), "along": inside is not None and inside > .5,
                         "area": float(np.median((B[:, 2] - B[:, 0]) * (B[:, 3] - B[:, 1]))) / (size[0] * size[1]), "inside": inside or 0,
                         "path": {t: _finer(V[t], [v / k for v in c[t][1:]], shape) for t in sorted(c)}})
@@ -783,6 +829,30 @@ def movers(V, held, quiet, least=6, cuts=()):
         if len(keep) >= 6:
             break
     return keep
+
+
+def _a_face(V, c, k):
+    """Is this round thing somebody's head? Then the finder of faces sees a face of about its size in its place."""
+    from .footage import faces
+    h, w = V.shape[1:3]
+    ts = sorted(c)
+    hits = []
+    for t in ts[::max(1, len(ts) // 7)]:
+        area, x, y = faces(cv2.cvtColor(V[t], cv2.COLOR_BGR2GRAY))
+        x0, y0, x1, y1 = (v / k for v in c[t][1:])
+        size = (area * w * h) ** .5 / max(1.0, ((x1 - x0) * (y1 - y0)) ** .5)
+        hits.append(.72 < size < 1.5 and x0 < x * w < x1 and y0 < y * h < y1)
+    return np.mean(hits) >= .4
+
+
+def _in_a_corner(c, w, h):
+    """A door, a pane or a shoulder at the corner of the scene rests on two sides of the frame and only stirs. A window that comes in from there covers ground."""
+    B = np.float64([c[t][1:] for t in sorted(c)])
+    rests = [np.mean(B[:, i] < 2) > .8 if i < 2 else np.mean(B[:, i] > (w, h)[i % 2] - 4) > .8 for i in range(4)]
+    if not ((rests[0] or rests[2]) and (rests[1] or rests[3])):
+        return False
+    goes = np.ptp(np.percentile(B, (4, 96), axis=0), 0) / (w, h, w, h)
+    return max((g for g, r in zip(goes, rests) if not r), default=0) < .25
 
 
 def _step(ga, gb):

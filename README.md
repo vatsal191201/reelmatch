@@ -70,6 +70,13 @@ reference and the finished video, so it cannot be talked into liking the edit.
   - rapid bursts, grids of moments, captions that arrive word by word, black and white turning to colour, negatives, light leaks
 - **Movement:** shots are chosen to suit the reference's pans and energy, and slow zooms are added where it has them.
 - **Look:** each clip is colour-matched toward the reference, so mixed cameras sit together.
+- **Edits built in layers:** split screens, walls of tiles that change one by one, cards and windows that slide, grow or shrink, pictures inside pictures, people cut
+  out and laid over a colour, coloured frames, freezes, speed changes, flashes where two pictures mix.
+
+For a layered edit, ReelMatch writes down how the reference is built, then proves it: it rebuilds the reference's own frames from that description and scores how much
+it explains, and Claude is shown the parts it does not. After a job you are told what was copied, what is close and what was left out. How it works: [docs/recipes.md](docs/recipes.md).
+
+Like a style? Say "save this style as sunday" and later "use my sunday style on these clips". Styles are kept on your computer and hold no pictures, words or music from the reel they came from.
 
 From your folder it picks sharp, steady, well-lit moments that belong to the same story, runs the day forwards, and avoids repeats. Phone, drone and camera files can be mixed: any frame rate,
 size or rotation, including HDR phone video.
@@ -83,7 +90,7 @@ size or rotation, including HDR phone video.
 - **Links:** a reference link is downloaded only when you give one, and only to analyse it. The download is deleted straight after analysis. A small
   silent working copy stays for the side-by-side check, and Claude deletes that, and the comparison images, once you are happy with the edit.
 
-Copy the edit, not the creator's work: ReelMatch never puts the reference's pictures, words or music into your video. Respect the terms of the site a link comes from.
+Copy the edit, not the creator's work: ReelMatch never puts the reference's pictures, words into your video, nor its music unless you ask for it. Respect the terms of the site a link comes from.
 
 ## What works only partly
 
@@ -96,9 +103,10 @@ Copy the edit, not the creator's work: ReelMatch never puts the reference's pict
 
 ## What it can't do
 
-- Mosaics that break a picture into pieces, stickers, speed ramps, 3D, and effects that follow a moving body part. You get the closest simple version.
+- Stickers, 3D, torn or glitched pictures, and effects that follow a moving body part. You get the closest simple version. In layered edits, windows that are on screen for
+  only a few frames, or that hold nothing but sky or blur, can be missed, and film grain and soft glow are matched loosely.
 - Emoji in on-screen text, and scripts outside Latin and Devanagari: the bundled fonts do not have them.
-- Music. It never adds or copies any.
+- Music, unless you ask. Edits come out silent. Ask for the reference's sound, or a song file of yours, and it is laid in with a warning: it is not yours, and apps may mute it.
 - Reading minds from pixels. It measures sharpness, light and steadiness. Claude looks at stills, not at the moving video, so watch the edit before posting.
 - Unusual reels may need a correction. Slow dissolves between moving shots, and cuts between nearly identical shots, can be missed; text on busy pictures can be
   misread. Claude checks for this by eye, and you can tell it what it got wrong.
@@ -109,7 +117,8 @@ Copy the edit, not the creator's work: ReelMatch never puts the reference's pict
 
 On a four-core machine without a graphics card, a 12-second reel with every effect took about six minutes from start to finish: 40 seconds to read the
 reference, one to two minutes to look through 16 clips, two and a half to four minutes to choose, place and render, and about a minute to check and review.
-4K, 60 fps HDR clips are at the slow end. Changing one thing later only renders again. Memory stays under 2 GB throughout.
+4K, 60 fps HDR clips are at the slow end. Changing one thing later only renders again. Memory stays under 2 GB for these. An edit with hundreds of small pictures takes longer:
+about seven minutes to read and up to a quarter of an hour to render.
 
 ## Under the hood
 
@@ -118,6 +127,7 @@ Each step is a small command that prints JSON, so you can run it without Claude:
 ```sh
 uv run examples/make_example.py          # paint a reference and ten clips into examples/work
 uv run tools/analyze_reference.py examples/work/reference.mp4 --project demo
+uv run tools/recipe.py --project demo    # only matters for edits built in layers
 uv run tools/index_clips.py examples/work/clips --project demo
 uv run tools/assemble.py --project demo --text t1="Slow mornings" --text t2="one bag\nzero rush" --text t3="COME ALONG"
 uv run tools/check.py --project demo

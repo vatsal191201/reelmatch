@@ -543,8 +543,10 @@ def read_part(draft, box, start, end, depth=0, whole=False):
             p = q["path"][t]
             draft.windows.append((start + t, [box[0] + p[0] * box[2], box[1] + p[1] * box[3], p[2] * box[2], p[3] * box[3]], "a picture inside a picture"))
         return layers, owner, V
-    found = layout.recurring(V, layout.patches(H), H, held) + layout.always_split(V, H) + layout.grid_boxes(V, held)
+    standing = layout.always_split(V, H) + layout.grid_boxes(V, held)
+    found = layout.recurring(V, layout.patches(H), H, held) + standing
     X, Y, inner = layout.lines(V, found)
+    X, Y = layout.real_lines(V, H, X, Y, standing)
     parts = layout.chapters(V, H, X, Y) if whole is False else [0, n]
     if len(parts) > 2:  # the picture is divided only for part of the time
         for a, b in zip(parts, parts[1:]):

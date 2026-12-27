@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from conftest import tool
 
-from rm_core import compose, grade, layers, media, reading, rebuild, scene, sources
+from rm_core import compose, grade, layers, layout, media, reading, rebuild, scene, sources
 from rm_core.cli import ToolError
 from rm_core.plan import read_json, write_json
 
@@ -254,3 +254,13 @@ def test_left_out_moments_are_never_used():
     assert footage.windows(clip, 1.0) is None
     with pytest.raises(cli.ToolError):
         index_clips.leave_out([clip], ["mountain"])
+
+
+def test_a_pane_in_the_corner_of_the_room_is_not_a_window():
+    """It rests on two sides of the frame and moves only while the camera is being put down."""
+    still = {t: (3, 0, 0, 90 - max(0, 12 - t), 40 - max(0, 12 - t)) for t in range(400)}
+    assert layout._in_a_corner(still, 135, 240)
+    slides = {t: (3, 0, 0, 10 + t, 40) for t in range(100)}
+    assert not layout._in_a_corner(slides, 135, 240)
+    free = {t: (3, 20, 20, 90 - max(0, 12 - t), 80) for t in range(400)}
+    assert not layout._in_a_corner(free, 135, 240)

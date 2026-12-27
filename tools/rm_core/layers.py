@@ -352,6 +352,7 @@ def fill(plan, clips, topic=None, only=None):
                 fw, fh = crop_of(shape, clip, frame[2])
                 px, py = (look["px"] - frame[0]) / fw + .5, (look["py"] - look["size"] * .35 - frame[1]) / fh + .5
                 s -= .5 * (x - .03 < px < x + w + .03 and y - .03 < py < y + h + .03)
+            s -= company(t, i, o, length, fps, story)
             near = [t["shots"][j]["clip"]["path"] for j in range(max(0, i - 8), min(len(t["shots"]), i + 9)) if j != i and t["shots"][j].get("clip")]
             s -= .3 * (o["path"] in near) + 3 * max(0, .4 - (o["quality"] or 0))  # good footage twice beats bad footage once
             if best is None or s > best[0]:
@@ -366,6 +367,23 @@ def fill(plan, clips, topic=None, only=None):
     if reused:
         warnings.append(f"{len(reused)} place(s) reuse footage ({', '.join(reused[:8])}): there is not enough of it for all of them.")
     return warnings
+
+
+def company(t, i, option, length, fps, story):
+    """How badly a moment sits beside what is on screen at the same time: the same clip twice, or two views that look alike."""
+    me, worst = t["shots"][i], 0.0
+    seen = lambda path, when: story["vectors"][path][np.abs(story["times"][path] - when).argmin()] if story and path in story["times"] else None
+    mine = seen(option["path"], option["in"] + length / 2)
+    for j, other in enumerate(t["shots"]):
+        c = other.get("clip")
+        if j == i or not c or other["start_frame"] >= me["end_frame"] + 4 or other["end_frame"] + 4 <= me["start_frame"]:
+            continue
+        if c["path"] == option["path"]:
+            return 1.2
+        theirs = seen(c["path"], c["in"] + (other["end_frame"] - other["start_frame"]) / fps / 2)
+        if mine is not None and theirs is not None:
+            worst = max(worst, .5 * float(np.clip((mine @ theirs - .8) / .15, 0, 1)))
+    return worst
 
 
 def put(slot, shot, clip, o, frame, story, length):

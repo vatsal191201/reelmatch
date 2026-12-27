@@ -163,8 +163,8 @@ def soft(W=360, H=640, n=80):
 EDITS = {"tiles": tiles, "slide": slide, "keyhole": keyhole, "ramp": ramp, "cards": cards, "soft": soft}
 
 
-def write(path, name, fps=30):
-    frames, truth = EDITS[name]()
+def write(path, name, fps=30, size=()):
+    frames, truth = EDITS[name](*size)
     h, w = frames[0].shape[:2]
     with media.Writer(path, w, h, fps, crf=16) as sink:
         for f in frames:
