@@ -103,6 +103,10 @@ def windows(clip, length, step=1 / RATE):
     ok = (starts >= guard - 1e-6) & (starts + length <= dur - guard + 1e-6)
     if not ok.any():
         starts, i, ok = np.array([max(0.0, (dur - length) / 2)]), np.array([0]), np.array([True])
+    for a, b in clip.get("leave_out", ()):  # parts the user does not want seen
+        ok = ok & ((starts + length <= a + 1e-6) | (starts >= b - 1e-6))
+    if not ok.any():
+        return None
     i, starts = i[ok], starts[ok]
     view = lambda k: np.lib.stride_tricks.sliding_window_view(t[k], size)[i]
     inner = view("cut")[:, 1:]

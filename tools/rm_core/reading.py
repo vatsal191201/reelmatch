@@ -172,6 +172,54 @@ def both(a, b, f):
     return float(np.clip(k[1], 0, None) / max(np.clip(k[:2], 0, None).sum(), 1e-6)), float(rest.std() / y.std())
 
 
+def flashes_over(V, shots, most=4):
+    """Cuts softened by a frame or a few in which both pictures show at once, often brightened: [(last clean frame, first clean frame, shares of the second, gain, lift)].
+
+    Moves the cut to the middle of the change, as `soften` expects.
+    """
+    def fit(columns, y):
+        X = np.stack([*columns, np.ones(len(y))], 1)
+        k, *_ = np.linalg.lstsq(X, y, rcond=None)
+        return k, float((y - X @ k).std() / max(y.std(), 1e-6))
+    out = []
+    lanes = {}
+    for s in shots:
+        if s.steady:
+            lanes.setdefault((s.box, len(s.cells)), []).append(s)
+    for lane in lanes.values():
+        lane.sort(key=lambda s: s.start)
+        for p, q in zip(lane, lane[1:]):
+            t = p.end
+            if q.start != t or min(p.end - p.start, q.end - q.start) < 3:
+                continue
+            first, last = max(p.start + 1, t - most), min(q.end - 1, t + most)
+            look = lambda i: tiny(p.view(V, i), 32).astype(np.float32).mean(2).ravel()
+            grey = {i: look(i) for i in range(first - 1, last + 1)}
+            mixed = {}
+            for i in range(first, last):
+                # Each frame against the nearest frames that could be clean, on either side.
+                best = None
+                for a in range(max(first - 1, i - most), min(i, t + 2)):
+                    for b in range(max(i + 1, t - 1), min(last, i + most) + 1):
+                        P, Q, y = grey[a], grey[b], grey[i]
+                        if min(P.std(), Q.std(), y.std()) < 6 or np.corrcoef(P, Q)[0, 1] > .6:
+                            continue
+                        k, left = fit((P, Q), y)
+                        if min(k[0], k[1]) > .12 and left < .3 and min(fit((P,), y)[1], fit((Q,), y)[1]) > left + .2 and (best is None or left < best[0]):
+                            best = left, a, b, k
+                if best:
+                    mixed[i] = best
+            runs = [i for i in sorted(mixed)]
+            if not runs or runs[-1] - runs[0] != len(runs) - 1 or len(runs) > most or not runs[0] - 1 <= t <= runs[-1] + 1:
+                continue
+            a, b = runs[0] - 1, runs[-1] + 1
+            ks = [mixed[i][3] for i in runs]
+            shares = [float(k[1] / (k[0] + k[1])) for k in ks]
+            p.end = q.start = (a + b + 1) // 2
+            out.append((a, b, shares, float(np.mean([k[0] + k[1] for k in ks])), float(np.mean([k[2] for k in ks]) / 255)))
+    return out
+
+
 def settle(V, s):
     """Which stretches of a joined shot are the changed ones, and by how much on each frame. The longest look is taken as the real one."""
     marks = sorted({s.start, s.end, *(t for a, b, _ in s.treated for t in (a, b))})
@@ -542,6 +590,7 @@ def read_part(draft, box, start, end, depth=0, whole=False):
             if q["kind"] == "media":
                 own(q["slot"], a + q["span"][0], a + q["span"][1], (x0, y0, x1, y1))
     shots = string_together(V, kept, reel.fps, set(cuts))
+    mixes = mixes + flashes_over(V, shots)
     for s in shots:
         layers += shot_layers(draft, V, H, s, start, aspect, reel.fps, depth, own)
         busy[s.start:s.end] |= len(s.cells) < (len(X) - 1) * (len(Y) - 1)
@@ -709,7 +758,7 @@ def read_nest(draft, V, H, held, nested, aspect, start, own):
 
 def soften(draft, layers, mixes, start):
     """Where one picture turns gradually into the next, let the two overlap."""
-    for a, b, mix in mixes:
+    for a, b, mix, *bright in mixes:
         t = (a + b + 1) // 2
         for q in [l for l in layers if l.get("span", [0])[0] == t and l["kind"] in ("media", "group")]:
             p = next((l for l in layers if l.get("span", [0, 0])[1] == t and l.get("box") == q.get("box") and l["kind"] in ("media", "group", "paint")), None)
@@ -726,6 +775,11 @@ def soften(draft, layers, mixes, start):
                 slot["start"] -= shift
                 slot["frames"] += shift
             keys = simplify([[0, [0.0]]] + [[i + 1, [m]] for i, m in enumerate(mix)] + [[b - a, [1.0]]], .05)
+            if bright and (abs(bright[0] - 1) > .12 or abs(bright[1]) > .06):
+                g, up = (round(v, 3) for v in bright)
+                light = [g, 0, 0, up, 0, g, 0, up, 0, 0, g, up]
+                q.setdefault("filters", []).append({"type": "matrix", "m": light, "span": [1, b - a]})
+                p.setdefault("filters", []).append({"type": "matrix", "m": light, "span": [a + 1 - p["span"][0], b - p["span"][0]]})
             q["opacity"] = {"keys": [[k, min(max(v[0], 0), 1)] for k, v in keys]}
             draft.notes.append({"what": "blend", "frames": [start + a, start + b]})
 

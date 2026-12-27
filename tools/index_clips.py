@@ -45,6 +45,21 @@ def index_folder(folder, cache=None):
     return {"schema": 2, "folder": str(folder.resolve()), "clips": clips}, skipped
 
 
+def leave_out(clips, wishes):
+    """Mark clips, or parts of them, that must never be used: "NAME" or "NAME:3-7.5" (seconds)."""
+    for wish in wishes:
+        name, _, part = wish.partition(":")
+        mine = [c for c in clips if name.lower() in c["name"].lower()]
+        if not mine:
+            raise cli.ToolError(f"No clip called {name!r}")
+        try:
+            a, b = (float(v) for v in part.split("-")) if part else (0.0, 1e6)
+        except ValueError:
+            raise cli.ToolError(f"Could not read {wish!r}", "Write NAME, or NAME:3-7.5 for seconds 3 to 7.5.")
+        for c in mine:
+            c.setdefault("leave_out", []).append([a, b])
+
+
 def sheets(clips, out):
     """One labelled thumbnail per moment, best first within each clip."""
     out.mkdir(parents=True, exist_ok=True)
@@ -75,11 +90,13 @@ def run():
     ap = cli.Parser(description=__doc__)
     ap.add_argument("folder", help="folder with your clips (subfolders included)")
     ap.add_argument("--project", required=True)
+    ap.add_argument("--leave-out", nargs="+", default=[], metavar="NAME[:A-B]", help="clips, or seconds A to B of a clip, that must never be used")
     a = ap.parse_args()
     project = Project(a.project, create=True)
     index, skipped = index_folder(a.folder, read_json(project.index) if project.index.exists() else None)
-    write_json(project.index, index)
     clips = index["clips"]
+    leave_out(clips, a.leave_out)
+    write_json(project.index, index)
     return {"project": project.name, "clips": [
         {"file": c["name"], "seconds": round(c["duration"], 1), "size": f"{c['width']}x{c['height']}", "fps": c["fps_measured"],
          "hdr": c["hdr"], "best_quality": max((m["quality"] for m in c["moments"]), default=0)} for c in clips],

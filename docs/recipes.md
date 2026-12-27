@@ -47,6 +47,7 @@ Any layer may have: `span` [first, end), `box` [x, y, width, height], `rotate`, 
   `rgb_split` `grain` `halation` `vignette` `pixelate` `wave`. Each may have its own `span`.
 
 `slots` says what each piece of footage must be: `frames`, `person`, `size`, `light`, `differs_from`, and `same_as` when a picture comes back.
+`only`: ["name", ...] limits a place to those clips, for instance one town per tile.
 Correct these by eye. They decide which clips are chosen.
 `words` holds each text: `reference` is what the reference said and is never put on screen; `text` is the user's.
 

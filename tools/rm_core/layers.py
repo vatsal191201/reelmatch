@@ -333,9 +333,10 @@ def fill(plan, clips, topic=None, only=None):
         size = (min(q["size"] * shape, 2 * W), min(q["size"], 2 * H))
         t["output"] = {**plan["output"], "width": max(2, round(size[0])), "height": max(2, round(size[1]))}
         want = {"story": story, "want_light": hours[i], "most": 30, "avoid": shot["rejected"]}
-        found = footage.options(t, clips, i, **want)
+        mine = [c for c in clips if any(w.lower() in c["name"].lower() for w in slot["only"])] if slot.get("only") else clips
+        found = footage.options(t, mine, i, **want)
         if not found:
-            found = footage.options(t, clips, i, allow_reuse=True, **want)
+            found = footage.options(t, mine, i, allow_reuse=True, **want)
             reused.append(name)
         if not found:
             raise cli.ToolError(f"No clip can fill place {name}", "Add more or longer clips.")

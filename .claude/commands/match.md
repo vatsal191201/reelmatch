@@ -15,6 +15,8 @@ Match a reel. Input: $ARGUMENTS
    correct what it got wrong as in `docs/recipes.md`, two or three rounds. If it says false but you can see such things, it is wrong: correct it.
    If the user names a saved style instead of a reference, run `recipe.py --style NAME --project P` and skip steps 2 and 3.
 4. **Clips.** Run `index_clips.py` on their folder and open the moment sheets. Mention files that were skipped or unusable.
+   Leave out what nobody would want posted (private rooms, documents, screens, number plates, strangers up close, unflattering moments):
+   run it again with `--leave-out NAME "NAME:3-7"`.
 5. **Words.** For each text in the reference, ask what theirs should say, offering a suggestion of similar length that fits their footage.
    The big title in the scene needs one short word, plus a few words for the small line by it; word-by-word captions need one sentence.
    One message, all texts. If they say "you choose", choose. Never reuse the reference's wording. No text in the reference means skip this.

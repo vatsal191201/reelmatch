@@ -239,3 +239,18 @@ def test_clips_are_not_repeated_while_others_are_free(example):
     layers.fill(plan, index["clips"])
     used = [s["clip"]["path"] for s in plan["slots"].values()]
     assert len(set(used)) == 4 and not any("bad_" in u for u in used)
+
+
+def test_left_out_moments_are_never_used():
+    from rm_core import cli, footage
+    import index_clips
+    n = 60
+    tracks = {k: [.5] * n for k in ("quality", "energy", "face", "fx", "fy", "dx", "dy", "bright")} | {"scale": [1.0] * n, "cut": [False] * n}
+    clip = {"name": "beach.mov", "tracks": tracks, "duration": n / footage.RATE}
+    index_clips.leave_out([clip], ["beach:2-5"])
+    w = footage.windows(clip, 1.0)
+    assert len(w["start"]) and ((w["start"] + 1 <= 2.001) | (w["start"] >= 4.999)).all()
+    index_clips.leave_out([clip], ["beach"])
+    assert footage.windows(clip, 1.0) is None
+    with pytest.raises(cli.ToolError):
+        index_clips.leave_out([clip], ["mountain"])
