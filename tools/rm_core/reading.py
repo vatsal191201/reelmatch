@@ -172,10 +172,10 @@ def both(a, b, f):
     return float(np.clip(k[1], 0, None) / max(np.clip(k[:2], 0, None).sum(), 1e-6)), float(rest.std() / y.std())
 
 
-def flashes_over(V, shots, most=4):
+def flashes_over(V, shots, known=(), most=4):
     """Cuts softened by a frame or a few in which both pictures show at once, often brightened: [(last clean frame, first clean frame, shares of the second, gain, lift)].
 
-    Moves the cut to the middle of the change, as `soften` expects.
+    Moves the cut to the middle of the change, as `soften` expects. Cuts inside a `known` slow change are already explained and stay as they are.
     """
     def fit(columns, y):
         X = np.stack([*columns, np.ones(len(y))], 1)
@@ -190,7 +190,7 @@ def flashes_over(V, shots, most=4):
         lane.sort(key=lambda s: s.start)
         for p, q in zip(lane, lane[1:]):
             t = p.end
-            if q.start != t or min(p.end - p.start, q.end - q.start) < 3:
+            if q.start != t or min(p.end - p.start, q.end - q.start) < 3 or any(a <= t <= b for a, b, *_ in known):
                 continue
             first, last = max(p.start + 1, t - most), min(q.end - 1, t + most)
             look = lambda i: tiny(p.view(V, i), 32).astype(np.float32).mean(2).ravel()
@@ -614,7 +614,7 @@ def read_part(draft, box, start, end, depth=0, whole=False):
             if q["kind"] == "media":
                 own(q["slot"], a + q["span"][0], a + q["span"][1], (x0, y0, x1, y1))
     shots = string_together(V, kept, reel.fps, set(cuts))
-    mixes = mixes + flashes_over(V, shots)
+    mixes = mixes + flashes_over(V, shots, mixes)
     for s in shots:
         layers += shot_layers(draft, V, H, s, start, aspect, reel.fps, depth, own)
         busy[s.start:s.end] |= len(s.cells) < (len(X) - 1) * (len(Y) - 1)

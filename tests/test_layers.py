@@ -41,8 +41,19 @@ def test_reads_an_edit_it_has_no_name_for(name, tmp_path_factory):
     for what in ("cuts", "windows", "treated", "blends", "still"):
         assert got.get(what, 1) == 1, (what, got)
     report, _, _ = rebuild.compare(P, plan, masks)
-    assert report["understood"] > .93, report
+    # Inside a dissolve neither picture is ever seen clean, so those frames cannot be proven either way: the exactly right answer explains .895 of this edit, and .98 of what can be checked.
+    provable = report["seen_elsewhere"] if truth.get("blends") else 1
+    assert report["understood"] > .93 * provable and provable > .9, report
     assert not any(q["kind"] == "group" and q.get("id") == "picture" for q in plan["scene"])  # no black bars were made up
+
+
+def test_a_soft_change_is_timed_by_its_steep_part():
+    """A moving camera carries the pictures on before and after a dissolve; how the video was compressed must not move the answer."""
+    drift = np.r_[np.linspace(0, .06, 3), np.linspace(.06, .93, 11)[1:], np.linspace(.93, 1, 6)[1:]]
+    noise = np.random.default_rng(0).normal(0, .006, len(drift))
+    first, last = layout.bend(np.r_[0, (drift + noise)[1:-1], 1])
+    assert abs(first - 2) <= 1 and abs(last - 12) <= 1
+    assert layout.bend(np.linspace(0, 1, 12)) == (0, 11)  # nothing to trim
 
 
 def test_rebuild_notices_what_is_wrong(tmp_path):

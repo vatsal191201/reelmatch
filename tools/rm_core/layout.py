@@ -81,6 +81,28 @@ def hard(R):
     return np.stack([cv2.morphologyEx(x.astype(np.uint8), cv2.MORPH_CLOSE, k) for x in H]).astype(bool)
 
 
+def bend(mix):
+    """Where a soft change really starts and stops within a stretch: (first, last) positions in `mix`, which runs from 0 to 1.
+
+    A camera that keeps moving carries the pictures on towards each other before and after the change, so a stretch found by its ends alone is too long.
+    The change is the steep part between two gentle ones: three straight lines, joined, that fit best.
+    """
+    m = np.asarray(mix, float)
+    x, d = np.arange(len(m), dtype=float), len(m) - 1
+
+    def fit(i, j):
+        X = np.stack([np.ones(d + 1), x, np.maximum(x - i, 0), np.maximum(x - j, 0)], 1)
+        return ((X @ np.linalg.lstsq(X, m, rcond=None)[0] - m) ** 2).sum()
+    whole, best = fit(0, d), (np.inf, 0, d)
+    for i in range(d - 2):
+        for j in range(i + 3, d + 1):
+            slope = (m[j] - m[i]) / (j - i)
+            outside = max((m[i] - m[0]) / max(i, 1), (m[d] - m[j]) / max(d - j, 1))
+            if m[j] - m[i] > .6 and outside < .4 * slope:
+                best = min(best, (fit(i, j), i, j))
+    return (best[1], best[2]) if best[0] < .5 * whole else (0, d)
+
+
 def blends(V, most=26):
     """Stretches in which one picture turns gradually into another: [(last clean frame of the first, first clean frame of the second, share of the second per frame)]."""
     n = len(V)
@@ -114,7 +136,15 @@ def blends(V, most=26):
             got = similarity(look(a), look(b), 2.0)
             if got is None or got[1] < 14 or got[3] < .3:  # the same scene seen a little later is movement, not a change of picture
                 keep.append((a, b, mix))
-    return sorted(keep)
+    out = []
+    for a, b, mix in sorted(keep):
+        i, j = bend([0, *mix, 1])
+        if (i, j) != (0, b - a):
+            a, b = a + i, a + j
+            D = T[b] - T[a]
+            mix = [round(float(m), 3) for m in np.clip((T[a + 1:b] - T[a]) @ D / (D * D).sum(), 0, 1)]
+        out.append((a, b, mix))
+    return out
 
 
 def wipes(V, R, H, shortest=5, longest=40):
