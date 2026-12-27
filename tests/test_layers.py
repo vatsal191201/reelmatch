@@ -309,3 +309,9 @@ def test_reads_a_window_before_a_soft_copy_and_leaning_cards_and_wipes():
     (first, last, kind, where, reach), = layout.wipes(V, R, layout.hard(R))
     assert kind == "circle" and abs(first - 15) <= 2 and abs(last - 27) <= 3 and np.hypot(where[0] - W / 2, where[1] - H / 2) < 36  # centres are tried an eighth of the frame apart
     assert not layout.insets(V, layout.hard(R)) and not layout.leaning(V, layout.hard(R))
+
+
+def test_a_picture_shrunk_to_nothing_still_renders():
+    """Its shape at that size is meaningless, and once divided by zero."""
+    plan = recipe([{"kind": "media", "slot": "s1", "box": {"keys": [[0, [0, 0, 1, 1]], [29, [.5, 0, 0, 1]]]}}], ["s1"])
+    assert min(sources.survey(plan)["s1"]["shapes"]) > 0

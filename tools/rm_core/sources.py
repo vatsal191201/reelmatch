@@ -93,7 +93,8 @@ def survey(plan):
                 s["first"] = look.t
             k = scale_of(m, own)
             s["size"] = max(s["size"], own[1] * k)
-            s["shapes"].add(round(own[0] / max(own[1], 1e-6), 2))
+            if min(own) * k >= 4:  # a picture shrunk to a speck has no shape worth cutting to
+                s["shapes"].add(max(.02, round(own[0] / own[1], 2)))
             s["plain"] &= n.get("fit", "cover") == "cover" and "focus" not in n
             if not person:
                 w = min(own[0] * k, W) * min(own[1] * k, H) / (W * H)
@@ -101,6 +102,8 @@ def survey(plan):
     for t in range(plan["frames"]):
         look.t = t
         scene.visit(plan, t, (W, H), look)
+    for slot, s in seen.items():
+        s["shapes"] = s["shapes"] or {plan["slots"][slot].get("shape") or W / H}
     return seen
 
 

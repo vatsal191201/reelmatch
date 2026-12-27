@@ -62,6 +62,8 @@ def dress(reel, plan, marks, texts):
         if clash or not t.get("reference_text", "").strip():
             continue
         span = [int(t["start_frame"]), int(min(t["end_frame"], plan["frames"]))]
+        if plan["parts"] and span[1] - span[0] < .6 * reel.fps:  # pictures that keep growing or shrinking: lettering that is gone at once was a sign in one of them
+            continue
         if t.get("box"):
             layers.append({"kind": "paint", "id": f"plate_{len(layers) + 1}", "fill": t["box"], "span": span, "box": [round(v, 4) for v in (box[0] - .015, box[1] - .008, box[2] + .03, box[3] + .016)]})
         name = f"t{len(plan['words']) + 1}"
