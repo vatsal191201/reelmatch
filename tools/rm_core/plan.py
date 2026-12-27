@@ -1,7 +1,7 @@
 """Edit plans, projects and versions.
 
 projects/<name>/
-  reference/          proxy.mp4, edit_plan.json (the empty pattern), frames/
+  reference/          proxy.mp4, edit_plan.json (the empty pattern), recipe.json (the same as layers), frames/
   index.json          every usable moment in the user's clips
   edits/vN/           edit_plan.json, reel.mp4, check/
   edits/state.json    which version is current
@@ -35,6 +35,11 @@ class Project:
         self.reference = self.dir / "reference"
         self.index = self.dir / "index.json"
         self.edits = self.dir / "edits"
+
+    @property
+    def recipe(self):
+        """The reference as layers. When it is there and says so, it is what assemble uses."""
+        return self.reference / "recipe.json"
 
     @property
     def pattern(self):
@@ -102,13 +107,23 @@ def fps_of(plan):
     return Fraction(plan["output"]["fps"])
 
 
+def layered(plan):
+    """A recipe made of layers (schema 3, see scene.py) rather than a row of shots."""
+    return plan.get("schema") == 3
+
+
 def total_frames(plan):
+    if layered(plan):
+        return plan["frames"]
     return plan["shots"][-1]["end_frame"]
 
 
 def refresh_times(plan):
     """Frames are the truth; the seconds are there for people to read."""
     fps = float(fps_of(plan))
+    if layered(plan):
+        plan["duration"] = round(plan["frames"] / fps, 4)
+        return plan
     for s in plan["shots"]:
         s["start"], s["end"] = round(s["start_frame"] / fps, 4), round(s["end_frame"] / fps, 4)
         s["duration"] = round((s["end_frame"] - s["start_frame"]) / fps, 4)
@@ -121,6 +136,10 @@ def refresh_times(plan):
 
 
 def validate(plan):
+    if layered(plan):
+        from . import scene
+        return scene.validate(plan)
+
     def bad(msg):
         raise ToolError(f"The edit plan is broken: {msg}", "Fix edit_plan.json or go back a version.")
     for key in ("schema", "output", "shots", "texts"):

@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from . import cli, color, media, stage, text
-from .plan import fps_of, total_frames, write_json
+from .plan import fps_of, layered, total_frames, write_json
 
 
 def transition(frame, partner, kind, at, length, options=None):
@@ -217,7 +217,11 @@ def render_version(project, n, plan, draft=False):
     """Render edits/vN/reel.mp4 and make it the current version."""
     d = project.edits / f"v{n}"
     partial = d / "rendering.mp4"
-    warnings = render(plan, partial, d / "work", draft)
+    if layered(plan):
+        from . import layers
+        warnings = layers.render(plan, partial, d / "work", draft)
+    else:
+        warnings = render(plan, partial, d / "work", draft)
     partial.replace(d / "reel.mp4")
     import shutil
     shutil.rmtree(d / "work", ignore_errors=True)

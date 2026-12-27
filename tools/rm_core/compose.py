@@ -6,6 +6,7 @@ Colours are premultiplied floats: 0..255 for blue, green, red and 0..1 for cover
 import collections
 import functools
 import math
+import threading
 
 import cv2
 import numpy as np
@@ -35,17 +36,20 @@ class Small:
     """Pictures already shrunk or lettering already drawn, kept up to a number of bytes."""
 
     def __init__(self, limit=250e6):
-        self.limit, self.used, self.items = limit, 0, collections.OrderedDict()
+        self.limit, self.used, self.items, self.lock = limit, 0, collections.OrderedDict(), threading.Lock()
 
     def get(self, key, make):
-        if key in self.items:
-            self.items.move_to_end(key)
-            return self.items[key]
+        with self.lock:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
         v = make()
-        self.items[key] = v
-        self.used += _bytes(v)
-        while self.used > self.limit and len(self.items) > 1:
-            self.used -= _bytes(self.items.popitem(last=False)[1])
+        with self.lock:
+            if key not in self.items:
+                self.items[key] = v
+                self.used += _bytes(v)
+                while self.used > self.limit and len(self.items) > 1:
+                    self.used -= _bytes(self.items.popitem(last=False)[1])
         return v
 
 

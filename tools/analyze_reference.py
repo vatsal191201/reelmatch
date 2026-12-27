@@ -219,7 +219,7 @@ def run():
     media.make_proxy(info, proxy, media.even(540 * info["width"] / min(info["width"], info["height"])))
     cli.log("Finding cuts, beats, text and effects...")
     plan, _ = analyse(proxy, info["path"] if info["has_audio"] else None, info["duration"], not a.no_ocr, ref / "masks")
-    plan["reference"].update(name="linked reel" if a.delete_source else info["name"], from_link=a.delete_source,
+    plan["reference"].update(name="linked reel" if a.delete_source else info["name"], from_link=a.delete_source, path=None if a.delete_source else info["path"],
                              width=info["width"], height=info["height"], variable_fps=info["vfr"])
     write_json(project.pattern, plan)
     files = sheet(proxy, plan, ref / "frames")

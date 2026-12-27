@@ -3,8 +3,8 @@
 import argparse
 import copy
 
-from rm_core import cli, notes, render
-from rm_core.plan import Project, read_json
+from rm_core import cli, layer_notes, notes, render
+from rm_core.plan import Project, layered, read_json, refresh_times
 
 
 def history(project):
@@ -21,14 +21,16 @@ def change(project, lines, note=None, draft=False):
     base = project.current()
     plan = copy.deepcopy(project.load(base))
     clips = read_json(project.index)["clips"] if project.index.exists() else []
-    said = [notes.apply(plan, clips, line) for line in lines]
+    said = [(layer_notes if layered(plan) else notes).apply(plan, clips, line) for line in lines]
+    if layered(plan):
+        refresh_times(plan)
     n, _, plan = project.save_version(plan, note or "; ".join(said), parent=base)
     video, warnings = render.render_version(project, n, plan, draft)
     return {"version": n, "video": video, "changed": said, "duration": plan["duration"], "warnings": warnings}
 
 
 def run():
-    ap = cli.Parser(description=__doc__, epilog="operations:\n" + notes.HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = cli.Parser(description=__doc__, epilog="operations:\n" + notes.HELP + "\n\n" + layer_notes.HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True)
     ap.add_argument("--do", action="append", default=[], metavar="OPERATION", help="repeat to make several changes in one version")
     ap.add_argument("--note", help="the user's own words, kept in the history")

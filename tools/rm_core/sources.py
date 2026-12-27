@@ -6,6 +6,7 @@ Slow motion, freezes, reverse and repeats are then only a matter of which pictur
 import collections
 import math
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,7 +25,7 @@ class Store:
     def __init__(self, path):
         self.path, self.at = Path(path), {}
         self.f = open(path, "wb+")
-        self.end = 0
+        self.end, self.lock = 0, threading.Lock()
 
     def add(self, i, img):
         kind = (".png", []) if img.ndim == 2 else (".jpg", [cv2.IMWRITE_JPEG_QUALITY, 97, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
@@ -36,9 +37,11 @@ class Store:
 
     def get(self, i):
         a, n = self.at[i]
-        self.f.flush()
-        self.f.seek(a)
-        return cv2.imdecode(np.frombuffer(self.f.read(n), np.uint8), cv2.IMREAD_UNCHANGED)
+        with self.lock:
+            self.f.flush()
+            self.f.seek(a)
+            data = self.f.read(n)
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
 
     def close(self):
         self.f.close()

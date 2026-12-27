@@ -421,13 +421,13 @@ class Draft:
     """Collects layers, slots and words while a reel is read."""
 
     def __init__(self, reel):
-        self.reel, self.slots, self.parts, self.words, self.notes, self.looks = reel, {}, {}, {}, [], {}
+        self.reel, self.slots, self.parts, self.words, self.notes, self.looks, self.views = reel, {}, {}, {}, [], {}, {}
         self.windows = []  # (frame, box in shares of the whole picture, what it is): what the recipe has to account for
 
-    def slot(self, start, end, shape, thumb, **needs):
+    def slot(self, start, end, shape, view, **needs):
         name = f"s{len(self.slots) + 1}"
         self.slots[name] = {"start": int(start), "frames": int(end - start), "shape": round(float(shape), 3), **needs}
-        self.looks[name] = thumb
+        self.looks[name], self.views[name] = tiny(view, 64).astype(np.uint8), np.array(view)
         return name
 
 
@@ -520,7 +520,7 @@ def shot_layers(draft, V, H, s, start, aspect, fps, depth, own):
     span = [int(s.start), int(s.end)]
     if c is not None and all(plain(s.view(V, t)) is not None for t in range(s.start, s.end)):
         return [{"kind": "paint", "fill": hexed(c), "span": span, "box": box}]
-    name = draft.slot(start + s.start, start + s.end, shape, tiny(s.view(V, calm), 64).astype(np.uint8))
+    name = draft.slot(start + s.start, start + s.end, shape, s.view(V, calm))
     own(name, s.start, s.end, s.box)
     node = {"kind": "media", "slot": name, "span": span, "box": box}
     if big and s.steady:
@@ -545,7 +545,7 @@ def shot_layers(draft, V, H, s, start, aspect, fps, depth, own):
         if c is not None:
             out.append({"kind": "paint", "fill": hexed(c), "span": [int(q.start), int(q.end)], "box": box})
             continue
-        extra = draft.slot(start + q.start, start + q.end, shape, tiny(q.view(V, q.start), 64).astype(np.uint8))
+        extra = draft.slot(start + q.start, start + q.end, shape, q.view(V, q.start))
         out.append({"kind": "media", "slot": extra, "span": [int(q.start), int(q.end)], "box": box})
     if s.steady and big:
         for f in fills(V, H, s, fps):
@@ -592,7 +592,7 @@ def moving_window(draft, V, m, start, aspect, own):
     t = max(path, key=lambda t: path[t][2] * path[t][3])
     x0, y0, x1, y1 = (int(round(v)) for v in m["path"][t])
     pic = V[t, max(0, y0):max(1, y1), max(0, x0):max(1, x1)]
-    name = draft.slot(start + a, start + b, aspect * path[t][2] / max(path[t][3], 1e-6), tiny(pic, 64).astype(np.uint8))
+    name = draft.slot(start + a, start + b, aspect * path[t][2] / max(path[t][3], 1e-6), pic)
     along = carried(V, m)
     draft.notes.append({"what": "moving window", "frames": [start + a, start + b], "shape": m["shape"], "picture_moves_with_it": along})
     round_ = {"kind": "paint", "shape": "ellipse"}
@@ -630,8 +630,7 @@ def read_nest(draft, V, H, held, nested, aspect, start, own):
     layers, before = [], None
 
     def picture(a, b, at, hide=None):
-        thumb = tiny(V[min(at, n - 1)], 64).astype(np.uint8)
-        name = draft.slot(start + a, start + b, aspect, thumb, still=True)
+        name = draft.slot(start + a, start + b, aspect, V[min(at, n - 1)], still=True)
         if hide:
             draft.slots[name]["keep_clear"] = [round(v, 4) for v in hide]
         return name
@@ -726,7 +725,7 @@ def read(path):
         full[a:b, c:d] = cv2.resize(owner[min(t, len(owner) - 1)].astype(np.float32), (d - c, b - a), interpolation=cv2.INTER_NEAREST)
         return full
     found = marks(reel, pictures, n, canvas) if len(draft.slots) >= 4 else []
-    return {"frames": n, "scene": scene_, "parts": draft.parts, "slots": draft.slots, "words": {}, "graphs": {}}, {"canvas": canvas, "marks": found, "notes": draft.notes, "masks": getattr(draft, "masks", {}), "windows": draft.windows}, V
+    return {"frames": n, "scene": scene_, "parts": draft.parts, "slots": draft.slots, "words": {}, "graphs": {}}, {"canvas": canvas, "marks": found, "notes": draft.notes, "masks": getattr(draft, "masks", {}), "windows": draft.windows, "views": draft.views}, V
 
 
 def exact_canvas(reel, canvas, n):

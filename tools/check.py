@@ -5,8 +5,8 @@ import shutil
 import cv2
 import numpy as np
 
-from rm_core import cli, detect, effects, media, text
-from rm_core.plan import Project, fps_of, load_plan, total_frames, write_json
+from rm_core import cli, detect, effects, layer_check, media, text
+from rm_core.plan import Project, fps_of, layered, load_plan, total_frames, write_json
 
 
 def put(im, words, x, y, size=.5, colour=(255, 255, 255)):
@@ -175,6 +175,13 @@ def run():
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     proxy = project.reference / "proxy.mp4"
+    if layered(plan):
+        proxy = proxy if proxy.exists() else None
+        report = layer_check.report(plan, video, proxy, out)
+        movie, files = layer_check.pairs(plan, video, proxy, out)
+        write_json(out / "report.json", report)
+        return {"project": project.name, "version": int(d.name[1:]), **report, "side_by_side_video": movie, "look_at": files,
+                "next": "Open the look_at images (s1, s2, ... name the places) and full-size frames of anything doubtful before telling the user anything."}
     alone = plan["kind"] == "talk" or not proxy.exists()
     pattern = plan if alone else load_plan(project.pattern)
     report = compare(plan, pattern, video, not a.no_ocr and plan["kind"] != "talk", out)

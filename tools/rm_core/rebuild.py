@@ -250,7 +250,7 @@ def compare(V, plan, masks=None, drawn=None, every=1, keep=()):
             if t in keep:
                 kept[t] = (got, known, d)
             return np.where(share > .3, err, np.nan), count
-        at = np.array([t for t in range(n) if t == 0 or run[t] != run[t - 1] or t in keep][::every])  # a repeated frame is only worth one look
+        at = np.array(sorted(keep) if every is None else [t for t in range(n) if t == 0 or run[t] != run[t - 1]][::every])  # a repeated frame is only worth one look
         done = list(pool.map(one, at.tolist()))
     E, C = np.stack([d[0] for d in done]), np.stack([d[1] for d in done])
     # Most of any reel is simply a picture carrying on. The moments something jumps are what an edit is made of, so they are scored on their own.
