@@ -4,7 +4,7 @@ import subprocess
 
 from conftest import ROOT, tool
 
-TOOLS = ["analyze_reference", "index_clips", "assemble", "check", "edit", "talk", "fetch_reference", "doctor", "review"]
+TOOLS = ["analyze_reference", "index_clips", "assemble", "check", "edit", "talk", "fetch_reference", "doctor", "review", "recipe"]
 
 
 def tracked():

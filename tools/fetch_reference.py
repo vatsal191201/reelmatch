@@ -30,7 +30,7 @@ def forget(project):
     """Remove everything that still shows a linked reference's pictures. The edit itself stays."""
     if not project.pattern.exists() or not read_json(project.pattern)["reference"].get("from_link"):
         raise cli.ToolError("This project's reference did not come from a link", "The user's own files are left alone.")
-    gone = [project.reference / "proxy.mp4", project.reference / "frames", project.dir / "download"]
+    gone = [project.reference / "proxy.mp4", project.reference / "frames", project.reference / "rebuild", project.reference / "fills", project.dir / "download"]
     gone += [project.edits / f"v{n}" / "check" for n in project.versions()]
     gone = [p for p in gone if p.exists()]
     for p in gone:

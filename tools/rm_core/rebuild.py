@@ -142,9 +142,12 @@ def frame(V, traces, t, by_slot, run):
     out, known = np.zeros((H, W, 3), np.float32), np.zeros((H, W), bool)
     now = traces[t]
 
-    def recover(i):
+    def recover(i, area=None):
+        """The picture of one layer, seen in other frames: all of it, or only the part of the screen in `area`."""
         slot, pos, T, looks, strength, blend = now.layers[i]
-        mine = now.who == i + 1
+        x0, y0, x1, y1 = area or (0, 0, W, H)
+        mine = (now.who == i + 1)[y0:y1, x0:x1]
+        crop, size_ = np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1.0]]), (x1 - x0, y1 - y0)
         found = []
         size = lambda T: abs(np.linalg.det(T[:2, :2])) ** .5
         fine = size(T)
@@ -161,9 +164,9 @@ def frame(V, traces, t, by_slot, run):
                 _, p, T2, looks2, s2, b2 = traces[q].layers[j]
                 if s2 < 1 or abs(np.linalg.det(T2)) < 1e-9:
                     continue
-                back = T @ np.linalg.inv(T2)
-                img = _warp(V[q], back, (W, H), edge=cv2.BORDER_REPLICATE)
-                see = _warp((traces[q].who == j + 1).astype(np.uint8) * 255, back, (W, H)) > 250
+                back = crop @ T @ np.linalg.inv(T2)
+                img = _warp(V[q], back, size_, edge=cv2.BORDER_REPLICATE)
+                see = _warp((traces[q].who == j + 1).astype(np.uint8) * 255, back, size_) > 250
                 if looks2 or looks:
                     if not undo(looks):
                         return None
@@ -201,12 +204,17 @@ def frame(V, traces, t, by_slot, run):
         mine = now.who == i + 1
         if not mine.any():
             continue
-        got = recover(i)
+        ys, xs = np.flatnonzero(mine.any(1)), np.flatnonzero(mine.any(0))
+        area = max(0, xs[0] - 24), max(0, ys[0] - 24), min(W, xs[-1] + 25), min(H, ys[-1] + 25)
+        if min(area[2] - area[0], area[3] - area[1]) < 24:
+            area = None
+        got = recover(i, area)
         if got is None:
             continue
-        ok = mine & got[1]
-        out[ok] = got[0][ok]
-        known |= ok
+        here = (slice(area[1], area[3]), slice(area[0], area[2])) if area else (slice(None), slice(None))
+        ok = mine[here] & got[1]
+        out[here][ok] = got[0][ok]
+        known[here] |= ok
     return out.astype(np.uint8), known
 
 

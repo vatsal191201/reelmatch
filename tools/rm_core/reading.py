@@ -138,10 +138,38 @@ def string_together(V, shots, fps, apart=()):
                 done.pop(k)
                 continue
             k += 1
+        # A frame or two that are both neighbours at once, one laid over the other, are the change between them and not a picture of their own.
+        k = 1
+        while k < len(done) - 1:
+            p, s, q = done[k - 1:k + 2]
+            if s.end - s.start <= 2 and p.end == s.start and q.start == s.end and not s.treated:
+                share, left = both(p.view(V, p.end - 1), q.view(V, q.start), s.view(V, s.start))
+                if left < .35:
+                    if share < .5:
+                        p.end = s.end
+                    else:
+                        q.start = s.start
+                    done.pop(k)
+                    continue
+            k += 1
         out += done
     for s in out:
         s.treated = settle(V, s) if s.treated else []
     return sorted(out, key=lambda s: (s.start, s.box))
+
+
+def both(a, b, f):
+    """How well a frame is a mixture of two others: (share of the second, what is left unexplained compared with its own contrast)."""
+    A, B, F = (tiny(x, 32).reshape(-1, 3).astype(np.float32) for x in (a, b, f))
+    if B.shape != A.shape or F.shape != A.shape:
+        return 0, 9.0
+    X = np.stack([A.mean(1), B.mean(1), np.ones(len(A))], 1)
+    y = F.mean(1)
+    k, *_ = np.linalg.lstsq(X, y, rcond=None)
+    rest = y - X @ k
+    if y.std() < 6 or k[0] < -.1 or k[1] < -.1:
+        return 0, 9.0
+    return float(np.clip(k[1], 0, None) / max(np.clip(k[:2], 0, None).sum(), 1e-6)), float(rest.std() / y.std())
 
 
 def settle(V, s):
@@ -477,7 +505,7 @@ def read_part(draft, box, start, end, depth=0, outer=None):
     pieces = layout.pieces(V, H, X, Y, cuts)
     shots = [Shot(p, p.box(X, Y), (X, Y)) for p in pieces]
     alone = {}
-    if inner and depth < 2:  # parts of the picture that are divided again on their own
+    if inner and depth < 2 and min(box[2], box[3]) > .2:  # parts of the picture that are divided again on their own
         for r in range(len(Y) - 1):
             for c in range(len(X) - 1):
                 cell = X[c], Y[r], X[c + 1], Y[r + 1]

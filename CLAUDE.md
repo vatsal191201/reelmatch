@@ -11,8 +11,8 @@ You run the tools, look at the results and make the creative calls. They give yo
 ## Rules
 1. **Copy the edit, never the content.** Take the cuts, pace, text style, effects and look from the reference. Never use its
    footage, words or music. On-screen words come from the user, or you draft them from what is in their clips and ask.
-2. **Never add music.** Exports are silent, or carry the clips' own sound if asked. Tell the user to add a trending sound
-   in the app when posting.
+2. **No music unless they ask.** Exports are silent, or carry the clips' own sound if asked. Tell the user to add a trending sound in the app when
+   posting. Only if they ask for a song by themselves, add it (`--sound reference` or `--sound FILE`) and warn them: apps may mute it, and it is not theirs.
 3. **Never show an edit you have not checked.** Run check, open its images, fix what is wrong, have the `reviewer` agent pass it, then present.
 4. **Never touch original footage.** Tools only write inside `projects/`. Do not delete, move or rename the user's files.
 5. **Report honestly.** Pass on warnings that matter ("shot 4 is a bit soft"). If something could not be matched, say so.
@@ -27,8 +27,9 @@ If `ok` is false, `error` and `hint` say what to do. Quote paths. If `uv` or ffm
 | `doctor.py` | checks the install with a test render |
 | `fetch_reference.py URL --project P` | downloads a linked reference; `--forget` removes it afterwards |
 | `analyze_reference.py FILE --project P` | writes the edit pattern: cuts, transitions, beat, text, motion, look |
+| `recipe.py --project P` | how the edit is built when it is more than a run of shots: split screens, windows, cards, tiles, cut-outs; proved by rebuilding the reference |
 | `index_clips.py FOLDER --project P` | scores every usable moment in the clips |
-| `assemble.py --project P --text t1="..."` | fills the pattern and renders a new version; also `--title --subline --captions --subject --vertical` |
+| `assemble.py --project P --text t1="..."` | fills the pattern and renders a new version; also `--title --subline --captions --subject --vertical --shape WxH --sound` |
 | `review.py REFERENCE VIDEO` | an outside look: story order, odd shots, covered heads, effects, from the two videos alone |
 | `check.py --project P` | side-by-side and timing report, measured from the finished video |
 | `edit.py --project P --do "..."` | changes the current version; `--undo`, `--use N`, `--history`; `--help` lists operations |
@@ -36,6 +37,12 @@ If `ok` is false, `error` and `hint` say what to do. Quote paths. If `uv` or ffm
 
 Files: `projects/P/reference/edit_plan.json` is the empty pattern. `projects/P/edits/vN/` holds each version's
 `edit_plan.json`, `reel.mp4` and `check/`. Frame numbers are the truth; the seconds beside them are for reading.
+
+**Two kinds of edit.** `recipe.py` decides whether a reference is built in layers; `assemble.py` then does the right thing by itself. For a layered one, `reference/recipe.json`
+is the pattern, places are named s1, s2 and so on, and `docs/recipes.md` says how to correct it. Never mention recipes or layers to the user: say "the split
+screen", "the small window", "the tiles".
+
+Styles can be kept: "save this style as X" is `recipe.py --project P --save X`; "use my X style" is `recipe.py --style X --project NEW`. Then index and assemble as usual.
 
 Workflows: /match, /notes, /talk, /check, /setup in `.claude/commands/`. Follow them even when the user just describes what they
 want. **Any comment on a finished edit is a note**: handle it as /notes.

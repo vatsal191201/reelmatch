@@ -22,6 +22,16 @@ The user has a note on the current edit: $ARGUMENTS
    | hold on the last shot longer | `length 7 2.5` |
    | go back / undo | `--undo` on its own |
 
+   In an edit built of layers, places are called s1, s2 and so on (the check pictures carry the names). The same operations work, and also:
+
+   | They say | You run |
+   |---|---|
+   | put that clip in the big window instead | `exchange s4 s9` |
+   | slow that one down / darker / no sound there | `speed s4 0.5` / `lift s4 -0.3` / `mute s4` |
+   | lose the little cross / the frame | `hide cross` |
+   | take out that second | `cut 4.2 5.2` |
+   | use their song / my song / no sound | `sound track file=PATH` / `sound none`, with the warning in CLAUDE.md |
+
    `uv run tools/edit.py --help` lists everything. For anything it cannot do, copy the current `edit_plan.json`, edit the copy and render it with
    `assemble.py --project P --plan COPY`.
 3. In a talking edit, shots are sentences. Choosing other lines or another length means running `talk.py` again.

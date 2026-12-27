@@ -232,7 +232,7 @@ def _check(n, plan, inside, seen, count, depth):
             bad(f"layer {name!r} uses part {part!r}, which does not exist")
         if part in inside:
             bad(f"part {part!r} contains itself")
-        seen.setdefault(part, 0)
+        seen.setdefault(part, -1)
         if seen[part] < depth:  # deeper than before: check again for depth
             seen[part] = depth
             for c in plan["parts"][part]:

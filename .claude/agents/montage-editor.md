@@ -14,5 +14,8 @@ What makes this style work, in order:
 4. **The burst at the end** may jump about in time and place. Everything before it runs forwards: day, then sunset, then night.
 5. **End on a face or a clear last look**, never on a detail.
 
+**Edits built of layers** (`recipe.py` said so): the pattern is `reference/recipe.json`; read `docs/recipes.md` before changing it. The biggest, longest pictures decide
+whether it works, so choose those by eye first. Pictures on screen together must differ in size and subject. Then the rules above apply to the whole.
+
 Work: `assemble.py`, `check.py`, open the images, fix with `edit.py`, check again. Two or three rounds.
 Hand back the video path, what each effect landed on, and what you could not make work. Do not grade your own edit: the reviewer does that.

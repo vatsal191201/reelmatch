@@ -195,6 +195,8 @@ def together(a, b):
 def needs(plan, views):
     """What each place shows in the reference: how large a person is, how bright it is, what hour. Also the look of the whole, sorted by hour so like is matched with like."""
     names = [s for s in plan["slots"] if s in views and min(views[s].shape[:2]) >= 24]
+    glance = lambda s: plan["slots"][s]["frames"] >= 4 or len(names) < 60  # nobody sees who is in a picture that lasts a tenth of a second
+    names = [s for s in names if glance(s)] or names
     for s in names:
         v = views[s]
         k = max(1.0, 200 / min(v.shape[:2]))
