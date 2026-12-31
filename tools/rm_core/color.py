@@ -32,24 +32,36 @@ def write_cube(path, rgb):
         f.write("\n".join(lines) + "\n")
 
 
-def match_lut(source, target, strength=0.7):
-    """LUT moving `source` look toward `target` by LAB mean/std transfer.
+def chroma(look):
+    """How far a look's colours stand from grey: root mean square, from its mean and spread."""
+    (_, ma, mb), (_, sa, sb) = look["lab_mean"], look["lab_std"]
+    return float(np.sqrt(ma * ma + mb * mb + sa * sa + sb * sb))
 
-    Shifts are limited so a very different scene is nudged, not repainted. Pure black
-    and white are held close to neutral so the grade never tints or lifts the extremes.
+
+def match_lut(source, target, strength=0.7):
+    """LUT giving `source` the contrast and the boldness of `target`.
+
+    Colours move away from grey or toward it, each in its own hue. They are not pulled to the reel's average tint:
+    that turned a blue sea grey because the reel's other shots were warm. Only a slight tint is taken over.
+    Colours that are bold already move less, and skin moves least. Pure black and white stay neutral.
     """
     rgb = grid()
     L = lab(rgb[None, :, ::-1])[0]
     sm, ss = np.array(source["lab_mean"]), np.array(source["lab_std"])
     tm, ts = np.array(target["lab_mean"]), np.array(target["lab_std"])
-    gain = np.clip(ts / np.maximum(ss, 1.0), [0.8, 0.65, 0.65], [1.3, 1.5, 1.5])
-    shift = np.clip(tm - sm, [-14, -9, -9], [14, 9, 9])
-    out = (L - sm) * gain + sm + shift
+    light = (L[:, 0] - sm[0]) * np.clip(ts[0] / max(ss[0], 1.0), .8, 1.3) + sm[0] + np.clip(tm[0] - sm[0], -14, 14)
+    more = np.clip(chroma(target) / max(chroma(source), 4.0), .65, 1.9) - 1
+    C, hue = np.hypot(L[:, 1], L[:, 2]), np.degrees(np.arctan2(L[:, 2], L[:, 1]))
+    if more > 0:
+        skin = np.clip(1 - np.abs(hue - 52) / 32, 0, 1) * np.clip((L[:, 0] - 20) / 15, 0, 1) * np.clip((48 - C) / 12, 0, 1)
+        more = more * np.clip(1 - C / 110, 0, 1) * (1 - .7 * np.minimum(skin * 2, 1))
+    out = np.stack([light, *(L[:, 1:] * (1 + more)[:, None] if np.ndim(more) else L[:, 1:] * (1 + more)).T], 1)
+    out[:, 1:] += np.clip((tm - sm)[1:] * .15, -2, 2)
     protect = np.clip(np.minimum(L[:, 0], 100 - L[:, 0]) / 18, 0, 1)[:, None]
     out = L + (out - L) * protect * strength
     out[:, 0] = np.clip(out[:, 0], 0, 100)
     bgr = cv2.cvtColor(out[None].astype(np.float32), cv2.COLOR_LAB2BGR)[0]
-    return bgr[:, ::-1]
+    return np.clip(bgr[:, ::-1], 0, 1)
 
 
 def distance(a, b):

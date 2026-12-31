@@ -176,3 +176,21 @@ def test_text_the_fonts_cannot_draw_is_reported():
 def test_a_faint_cut_in_a_burst_does_not_shift_the_rest():
     pairs, extra = check.match_cuts([264, 267, 270, 273, 276], [264, 267, 273, 276], 4)
     assert pairs == [(264, 264), (267, 267), (270, None), (273, 273), (276, 276)] and not extra
+
+
+def test_a_warm_reel_does_not_turn_a_blue_sea_grey():
+    """Colours get bolder in their own hue; they are not pulled to the reel's average tint. Skin moves least."""
+    reel = {"lab_mean": [50.35, 2.58, 10.03], "lab_std": [25.75, 15.3, 22.48]}
+    def after(rgb):
+        scene = np.repeat(np.linspace(30, 225, 256).astype(np.uint8).reshape(16, 16, 1), 3, 2)  # mostly grey, as a dull day is
+        scene[:5] = rgb[::-1]
+        look = color.look([scene])
+        lut = color.match_lut(look, reel, .7)
+        at = lut[np.abs(color.grid() - np.float32(rgb) / 255).sum(1).argmin()]
+        near = color.grid()[np.abs(color.grid() - np.float32(rgb) / 255).sum(1).argmin()]
+        lab = [color.lab(np.uint8([[np.round(x[::-1] * 255)]]))[0, 0] for x in (near, at)]
+        return [float(np.hypot(*x[1:])) for x in lab], [float(np.degrees(np.arctan2(x[2], x[1]))) for x in lab]
+    (sea, bolder), (hue, now) = after((60, 120, 150))
+    assert bolder > sea * 1.15 and abs(hue - now) < 12
+    (skin, moved), (hue, now) = after((205, 160, 135))
+    assert moved < skin * 1.25 and abs(hue - now) < 8
