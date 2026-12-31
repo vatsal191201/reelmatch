@@ -40,7 +40,7 @@ def pick_shot(plan, words):
 
 
 def find_clip(clips, name):
-    hits = [c for c in clips if name.lower() in c["name"].lower()]
+    hits = [c for c in clips if name.lower() == c["name"].lower()] or [c for c in clips if name.lower() in c["name"].lower()]  # 78.mp4 is also a part of 178.mp4
     if len(hits) != 1:
         raise cli.ToolError(f"{'No clip' if not hits else 'Several clips'} matching {name!r}", "Clips: " + ", ".join(c["name"] for c in clips))
     return hits[0]

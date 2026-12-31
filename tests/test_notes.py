@@ -88,3 +88,16 @@ def test_project_names_cannot_escape():
     for name in ("../x", "a/b", "", ".hidden", "c:\\x"):
         with pytest.raises(ToolError):
             Project(name, create=True)
+
+
+def test_the_whole_name_of_a_clip_wins_over_a_part_of_another():
+    from rm_core import cli, notes
+    clips = [{"name": "178.mp4"}, {"name": "78.mp4"}, {"name": "sea.mp4"}]
+    assert notes.find_clip(clips, "78.mp4")["name"] == "78.mp4"
+    assert notes.find_clip(clips, "SEA")["name"] == "sea.mp4"
+    try:
+        notes.find_clip(clips, "78")
+    except cli.ToolError as e:
+        assert "Several" in str(e)
+    else:
+        raise AssertionError("a part of two names has to be refused")
