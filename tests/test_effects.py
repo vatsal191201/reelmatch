@@ -87,6 +87,17 @@ def effects_overlap(a, b):
     return (a & b).sum() / (a | b).sum()
 
 
+def test_only_the_letter_lights_up_not_its_neighbours():
+    w, a, t = stage.letters({"text": "WAT", "h": .3, "x": .5, "y": .5, "font": "heavy"}, W, H)
+    tint = np.zeros((H, W, 3), np.float32)
+    stage.light_up(tint, *a, np.float32((1, 1, 1)))
+    beside, own = stage.ink([w, t], W, H) > .5, stage.ink([a], W, H) > .5
+    box = np.zeros((H, W), bool)
+    box[a[2]:a[2] + a[0].shape[0], a[1]:a[1] + a[0].shape[1]] = True
+    assert (beside & box).sum() > 20  # they do reach into each other's box
+    assert tint[own].all() and not tint[beside & ~(stage.ink([a], W, H) > 0)].any()
+
+
 def test_title_behind_things_is_recognised(city, tmp_path):
     out = []
     glyphs = stage.ink(stage.letters({"text": "RIVER", "h": .16, "x": .5, "y": .3, "font": "heavy"}, W, H), W, H)

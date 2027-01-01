@@ -65,6 +65,13 @@ def ink(glyphs, W, H):
     return out
 
 
+def light_up(tint, letter, x, y, colour):
+    """One letter in another colour. Its box will not do: an A reaches under the T beside it."""
+    own = np.zeros(tint.shape[:2], np.float32)
+    paste(own, letter, x, y)
+    tint[own > 0] = colour
+
+
 def paste(canvas, patch, x, y):
     H, W = canvas.shape[:2]
     h, w = patch.shape[:2]
@@ -522,8 +529,7 @@ class Stage:
         for i, (g, x, y) in enumerate(self.glyphs, 1):
             paste(cover, g, x - x0, y - y0 + round(drop))
             if lit and lit["letter"] == i:
-                h, w = g.shape
-                tint[max(0, y - y0):y - y0 + h, max(0, x - x0):x - x0 + w] = bgr(lit["color"])
+                light_up(tint, g, x - x0, y - y0 + round(drop), bgr(lit["color"]))
         if smear > 1.5:
             k = int(smear) | 1
             cover = cv2.blur(cover, (1, k))
